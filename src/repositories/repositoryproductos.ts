@@ -1,0 +1,194 @@
+/**
+ * ─────────────────────────────────────────────────────────────────────────
+ * Repositorio de productos
+ * ─────────────────────────────────────────────────────────────────────────
+ *
+ * Responsabilidad:
+ *   Acceso a datos de la tabla products y su tabla intermedia con
+ *   categorías (category_products). Cada función devuelve modelos de
+ *   dominio (Product) o ejecuta una operación contra Supabase, sin
+ *   conocer React.
+ *
+ * Modelo de datos relacionado:
+ *   products (1) ──< category_products >── (N) categories
+ *
+ *   La lista de productos se enriquece en memoria con el nombre de las
+ *   categorías a las que pertenece cada uno, para que la pantalla del
+ *   cliente y la del administrador puedan mostrar "Concha · Pan dulce"
+ *   sin una segunda consulta por producto.
+ *
+ * Capas que atraviesa:
+ *   ProductsScreen / MenuScreen → useProductsController → repositoryproductos
+ *     → Supabase
+ *
+ * Resiliencia diferenciada:
+ *   - listProducts: retry completo (es lectura idempotente).
+ *   - saveProduct: retry completo si es UPDATE (idempotente), 1 solo
+ *     intento si es INSERT (evita duplicados si la respuesta se pierde).
+ *   - deleteProduct: retry completo (idempotente, borrar dos veces es
+ *     equivalente a borrar una).
+ * ─────────────────────────────────────────────────────────────────────────
+ */
+import { Product } from '../models/producto';
+import { requireSupabase } from '../supabase/client';
+import { withRetry } from '../supabase/async';
+
+export interface ProductInput {
+  name: string;
+  description: string;
+  emoji: string;
+  price: number;
+  available: boolean;
+  catalogIds: string[];
+}
+
+/**
+ * Carga todos los productos con sus categorías.
+ *
+ * Tres SELECT en paralelo con Promise.all para reducir latencia:
+ *   - products: id, name, description, price, emoji, is_available
+ *   - categories: id, name (solo lo necesario para el nombre)
+ *   - category_products: pares (category_id, product_id)
+ *
+ * Después del Promise.all se construyen dos mapas en memoria para hacer
+ * la agregación en O(n) en lugar de O(n²):
+ *   - catalogNames: category_id → nombre de la categoría
+ *   - productCatalogs: product_id → array de category_ids
+ *
+ * El modelo de dominio que retorna incluye:
+ *   - category: string con los nombres separados por coma (para renderizar)
+ *   - catalogIds: array crudo de ids (para editar y filtrar por categoría)
+ *
+ * La política RLS products_read_available_or_admin filtra automáticamente:
+ * un cliente solo ve productos con is_available = true, mientras que un
+ * admin ve todos. La misma query devuelve distinto conjunto según el JWT.
+ */
+export async function listProducts(): Promise<Product[]> {
+  return withRetry(
+    async () => {
+      const client = requireSupabase();
+      const [productsResult, categoriesResult, linksResult] = await Promise.all([
+        client
+          .from('products')
+          .select('id, name, description, price, emoji, is_available')
+          .order('name'),
+        client.from('categories').select('id, name'),
+        client.from('category_products').select('category_id, product_id'),
+      ]);
+
+      if (productsResult.error) throw productsResult.error;
+      if (categoriesResult.error) throw categoriesResult.error;
+      if (linksResult.error) throw linksResult.error;
+
+      const catalogNames = new Map(
+        categoriesResult.data.map((category) => [category.id, category.name]),
+      );
+      const productCatalogs = new Map<string, string[]>();
+      for (const link of linksResult.data) {
+        const ids = productCatalogs.get(link.product_id) ?? [];
+        ids.push(link.category_id);
+        productCatalogs.set(link.product_id, ids);
+      }
+
+      return productsResult.data.map((product) => {
+        const catalogIds = productCatalogs.get(product.id) ?? [];
+        return {
+          id: product.id,
+          name: product.name,
+          description: product.description,
+          category: catalogIds
+            .map((id) => catalogNames.get(id))
+            .filter((name): name is string => Boolean(name))
+            .join(', '),
+          price: Number(product.price),
+          emoji: product.emoji,
+          available: product.is_available,
+          catalogIds,
+        };
+      });
+    },
+    { label: 'cargar productos' },
+  );
+}
+
+/**
+ * Crea o actualiza un producto y sincroniza sus categorías.
+ *
+ * La RPC admin_save_product hace en una sola transacción:
+ *   - INSERT si productId es null, UPDATE si existe.
+ *   - DELETE + INSERT de los vínculos en category_products para dejarlos
+ *     exactamente como llegaron en p_category_ids.
+ *
+ * Esa atomicidad es importante: si el servidor falla entre los dos pasos,
+ * la transacción entera hace rollback y no queda un producto sin categorías
+ * o con una mezcla de vínculos viejos y nuevos.
+ *
+ * Por qué el retry es diferente en create vs update:
+ *   - UPDATE (productId definido): la operación es idempotente. Si withRetry
+ *     reintenta tras un timeout, el segundo intento aplica los mismos valores
+ *     sobre la misma fila. El resultado es idéntico. Retry completo seguro.
+ *   - INSERT (productId null): un reintento tras timeout podría crear el
+ *     producto dos veces, porque la base asignaría un id nuevo a cada INSERT.
+ *     Por eso se limita a 1 solo intento. Si la red falla, el usuario ve el
+ *     error y decide manualmente si reintentar.
+ *
+ * La RPC valida is_admin() al inicio, así que aunque alguien manipule el
+ * cliente, no puede crear ni modificar productos sin ser administrador.
+ */
+export async function saveProduct(
+  input: ProductInput,
+  productId?: string,
+): Promise<string> {
+  const options = productId
+    ? { label: 'guardar producto' }
+    : { label: 'crear producto', attempts: 1 };
+
+  return withRetry(
+    async () => {
+      const { data, error } = await requireSupabase().rpc('admin_save_product', {
+        p_product_id: productId ?? null,
+        p_name: input.name,
+        p_description: input.description,
+        p_emoji: input.emoji,
+        p_price: input.price,
+        p_is_available: input.available,
+        p_category_ids: input.catalogIds,
+      });
+      if (error) throw error;
+      return data as string;
+    },
+    options,
+  );
+}
+
+/**
+ * Elimina un producto por su ID.
+ *
+ * La FK de order_items.product_id es ON DELETE SET NULL, y order_items
+ * guarda product_name y unit_price desnormalizados al crear el pedido. Eso
+ * significa que:
+ *   - El producto desaparece de products y category_products.
+ *   - Los renglones históricos de pedidos conservan el nombre y el precio
+ *     con el que se compraron, así que los reportes históricos siguen
+ *     siendo correctos.
+ *   - La columna product_id en esos renglones queda en NULL, indicando que
+ *     el producto ya no existe.
+ *
+ * Delete es idempotente: si el producto ya fue borrado, la operación
+ * igual termina sin error en la base. Retry completo seguro.
+ *
+ * La política RLS products_admin_manage impide que alguien que no sea admin
+ * ejecute este DELETE, aunque la llamada llegue al endpoint.
+ */
+export async function deleteProduct(productId: string): Promise<void> {
+  return withRetry(
+    async () => {
+      const { error } = await requireSupabase()
+        .from('products')
+        .delete()
+        .eq('id', productId);
+      if (error) throw error;
+    },
+    { label: 'eliminar producto' },
+  );
+}
