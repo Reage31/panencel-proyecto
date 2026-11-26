@@ -1,16 +1,28 @@
 import React, { useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { PrimaryButton } from '../../components/PrimaryButton';
 import { ScreenContainer } from '../../components/ScreenContainer';
 import { colors, fontSize, radius, spacing } from '../../theme';
 import { Catalog, CatalogStatus } from '../../models/catalogo';
 import { CatalogInput } from '../../repositories/repositorycatalogos';
 import { Product } from '../../models/producto';
+import { FieldError } from '../../components/AppInput';
+import {
+  FieldErrors,
+  LIMITS,
+  isValid,
+  validateDescription,
+  validateItemName,
+} from '../../supabase/localerrors';
+
+type CatalogField = 'name' | 'description';
 
 interface Props {
   /** Si se pasa, el formulario edita ese catálogo; si no, crea uno nuevo. */
   catalog?: Catalog;
   products: Product[];
+  /** Nombres de las otras categorías: el nombre no se puede repetir. */
+  existingNames: string[];
   onSave: (data: CatalogInput) => Promise<void>;
   onCancel: () => void;
 }
@@ -20,23 +32,34 @@ const STATUSES: { key: CatalogStatus; label: string }[] = [
   { key: 'inactive', label: 'Inactivo' },
 ];
 
-export function CatalogFormScreen({ catalog, products, onSave, onCancel }: Props) {
+export function CatalogFormScreen({ catalog, products, existingNames, onSave, onCancel }: Props) {
   const [name, setName] = useState(catalog?.name ?? '');
   const [description, setDescription] = useState(catalog?.description ?? '');
   const [status, setStatus] = useState<CatalogStatus>(catalog?.status ?? 'active');
   const [productIds, setProductIds] = useState<string[]>(catalog?.productIds ?? []);
   const [saving, setSaving] = useState(false);
+  const [errors, setErrors] = useState<FieldErrors<CatalogField>>({});
+
+  // Al escribir en un campo se borra su error.
+  const edit = (field: CatalogField, setter: (value: string) => void) => (value: string) => {
+    setter(value);
+    if (errors[field]) setErrors((prev) => ({ ...prev, [field]: '' }));
+  };
 
   const toggleProduct = (id: string) =>
     setProductIds((prev) =>
       prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id],
     );
 
+  // Revisa nombre (obligatorio y sin repetirse) y descripción antes de guardar.
   const handleSave = async () => {
-    if (!name.trim()) {
-      Alert.alert('Falta el nombre', 'Escribe un nombre para el catálogo.');
-      return;
-    }
+    const nextErrors: FieldErrors<CatalogField> = {
+      name: validateItemName(name, existingNames, 'categoría'),
+      description: validateDescription(description),
+    };
+    setErrors(nextErrors);
+    if (!isValid(nextErrors)) return;
+
     setSaving(true);
     try {
       await onSave({ name: name.trim(), description: description.trim(), status, productIds });
@@ -47,30 +70,32 @@ export function CatalogFormScreen({ catalog, products, onSave, onCancel }: Props
 
   return (
     <ScreenContainer
-      title="Crear / editar catálogo"
+      title={catalog ? 'Editar categoría' : 'Crear categoría'}
       subtitle="Usa este formulario para añadir una categoría o modificar una existente."
     >
       <Field label="Nombre del catálogo">
         <TextInput
           value={name}
-          onChangeText={setName}
+          onChangeText={edit('name', setName)}
           placeholder="Pan dulce"
           placeholderTextColor={colors.textMuted}
-          maxLength={100}
-          style={styles.input}
+          maxLength={LIMITS.catalogName}
+          style={[styles.input, !!errors.name && styles.inputError]}
         />
+        <FieldError message={errors.name} />
       </Field>
 
       <Field label="Descripción">
         <TextInput
           value={description}
-          onChangeText={setDescription}
+          onChangeText={edit('description', setDescription)}
           placeholder="Panes dulces y repostería de la casa"
           placeholderTextColor={colors.textMuted}
-          maxLength={500}
+          maxLength={LIMITS.description}
           multiline
-          style={[styles.input, styles.multiline]}
+          style={[styles.input, styles.multiline, !!errors.description && styles.inputError]}
         />
+        <FieldError message={errors.description} />
       </Field>
 
       <Field label="Estado">
@@ -87,6 +112,11 @@ export function CatalogFormScreen({ catalog, products, onSave, onCancel }: Props
       </Field>
 
       <Field label="Productos asignados">
+        {products.length === 0 ? (
+          <Text style={styles.footnote}>
+            Aún no hay productos. Puedes guardar la categoría y asignarlos después.
+          </Text>
+        ) : null}
         <View style={styles.chips}>
           {products.map((p) => (
             <Chip
@@ -99,16 +129,20 @@ export function CatalogFormScreen({ catalog, products, onSave, onCancel }: Props
         </View>
       </Field>
 
+      {!isValid(errors) ? (
+        <Text style={styles.formError}>Revisa los campos marcados en rojo.</Text>
+      ) : null}
+
       <View style={styles.saveWrap}>
         <PrimaryButton
-          label={saving ? 'Guardando…' : 'Guardar catálogo'}
+          label={saving ? 'Guardando…' : 'Guardar categoría'}
           onPress={handleSave}
           disabled={saving}
         />
       </View>
 
       <Pressable onPress={onCancel} accessibilityRole="button" disabled={saving}>
-        <Text style={styles.cancel}>Cancelar y volver a catálogos</Text>
+        <Text style={styles.cancel}>Cancelar y volver a categorías</Text>
       </Pressable>
 
       <Text style={styles.footnote}>
@@ -170,6 +204,8 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   multiline: { minHeight: 72, textAlignVertical: 'top' },
+  inputError: { borderColor: colors.danger, borderWidth: 1.5 },
+  formError: { color: colors.danger, fontWeight: '700', marginBottom: spacing.sm },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   chip: {
     backgroundColor: colors.surface,

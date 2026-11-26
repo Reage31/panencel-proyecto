@@ -20,7 +20,7 @@ import {
   SalesPeriodData,
   getSalesByPeriod,
 } from '../repositories/repositoryventas';
-import { classifyError } from '../supabase/errors';
+import { classifyError } from '../supabase/servererrors';
 
 export function useSalesController(period: Period, enabled: boolean = true) {
   // Resumen de ventas del periodo actual. null mientras carga la primera vez.

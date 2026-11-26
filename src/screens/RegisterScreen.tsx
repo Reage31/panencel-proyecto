@@ -12,13 +12,23 @@ import { AppInput } from '../components/AppInput';
 import { useAuth } from '../context/AuthContext';
 import { checkUsernameAvailable } from '../repositories/repositoryauth';
 import { colors, spacing } from '../theme';
+import { classifyError } from '../supabase/servererrors';
+import {
+  FieldErrors,
+  LIMITS,
+  isValid,
+  validateEmail,
+  validateNewPassword,
+  validatePasswordConfirm,
+  validatePersonName,
+  validateUsername,
+} from '../supabase/localerrors';
 
 interface Props {
   onGoLogin: () => void;
 }
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,30}$/;
+type RegisterField = 'name' | 'email' | 'username' | 'password' | 'confirm';
 
 export function RegisterScreen({ onGoLogin }: Props) {
   const { register } = useAuth();
@@ -28,25 +38,24 @@ export function RegisterScreen({ onGoLogin }: Props) {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors<RegisterField>>({});
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const handleRegister = async () => {
-    if (!name.trim()) return setError('Ingresa tu nombre.');
-    if (!EMAIL_REGEX.test(email.trim())) return setError('Ingresa un correo válido.');
-
+    // Revisa todos los campos a la vez y marca cada uno que esté mal.
     const trimmedUsername = username.trim();
-    if (!USERNAME_REGEX.test(trimmedUsername)) {
-      return setError(
-        'El nombre de usuario debe tener entre 3 y 30 caracteres alfanuméricos o guiones bajos.',
-      );
-    }
-
-    if (password.length < 6) {
-      return setError('La contraseña debe tener al menos 6 caracteres.');
-    }
-    if (password !== confirm) {
-      return setError('Las contraseñas no coinciden.');
+    const nextErrors: FieldErrors<RegisterField> = {
+      name: validatePersonName(name),
+      email: validateEmail(email),
+      username: validateUsername(trimmedUsername, true),
+      password: validateNewPassword(password),
+      confirm: validatePasswordConfirm(password, confirm),
+    };
+    setFieldErrors(nextErrors);
+    if (!isValid(nextErrors)) {
+      setError('Revisa los campos marcados en rojo.');
+      return;
     }
 
     setSubmitting(true);
@@ -56,29 +65,32 @@ export function RegisterScreen({ onGoLogin }: Props) {
       let available = true;
       try {
         available = await checkUsernameAvailable(trimmedUsername);
-      } catch {
+      } catch (cause) {
         return setError(
-          'No se pudo verificar el nombre de usuario. Inténtalo de nuevo.',
+          `No se pudo verificar el nombre de usuario. ${classifyError(cause).message}`,
         );
       }
       if (!available) {
-        return setError('Ese nombre de usuario ya está en uso.');
+        setFieldErrors((prev) => ({ ...prev, username: 'Ese nombre de usuario ya está en uso. Prueba con otro.' }));
+        return;
       }
 
       const result = await register(name, email, password, trimmedUsername);
       if (!result.ok) setError(result.message);
       else setMessage(result.message ?? 'Cuenta creada.');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'No se pudo crear la cuenta.');
+      setError(classifyError(cause).message);
     } finally {
       setSubmitting(false);
     }
   };
 
-  const onChange = (setter: (v: string) => void) => (v: string) => {
+  // Al escribir se borra el error de ese campo y el mensaje general.
+  const onChange = (field: RegisterField, setter: (v: string) => void) => (v: string) => {
     setter(v);
     setError('');
     setMessage('');
+    if (fieldErrors[field]) setFieldErrors((prev) => ({ ...prev, [field]: '' }));
   };
 
   return (
@@ -94,21 +106,28 @@ export function RegisterScreen({ onGoLogin }: Props) {
           label="Nombre completo"
           placeholder="Tu nombre"
           autoCapitalize="words"
+          maxLength={LIMITS.personName}
           value={name}
-          onChangeText={onChange(setName)}
+          error={fieldErrors.name}
+          onChangeText={onChange('name', setName)}
         />
         <AppInput
           label="Correo electrónico"
           placeholder="correo@ejemplo.com"
           keyboardType="email-address"
+          autoCorrect={false}
           value={email}
-          onChangeText={onChange(setEmail)}
+          error={fieldErrors.email}
+          onChangeText={onChange('email', setEmail)}
         />
         <AppInput
           label="Nombre de usuario"
           placeholder="ej. juan_perez"
+          autoCorrect={false}
+          maxLength={30}
           value={username}
-          onChangeText={onChange(setUsername)}
+          error={fieldErrors.username}
+          onChangeText={onChange('username', setUsername)}
         />
         <Text style={styles.helper}>
           3 a 30 caracteres alfanuméricos o guiones bajos. Podrás iniciar sesión
@@ -116,17 +135,21 @@ export function RegisterScreen({ onGoLogin }: Props) {
         </Text>
         <AppInput
           label="Contraseña"
-          placeholder="Mínimo 6 caracteres"
+          placeholder="Mínimo 6, con letras y números"
           secure
+          maxLength={LIMITS.passwordMax}
           value={password}
-          onChangeText={onChange(setPassword)}
+          error={fieldErrors.password}
+          onChangeText={onChange('password', setPassword)}
         />
         <AppInput
           label="Confirmar contraseña"
           placeholder="Repite tu contraseña"
           secure
+          maxLength={LIMITS.passwordMax}
           value={confirm}
-          onChangeText={onChange(setConfirm)}
+          error={fieldErrors.confirm}
+          onChangeText={onChange('confirm', setConfirm)}
         />
 
         {!!error && <Text style={styles.error}>{error}</Text>}

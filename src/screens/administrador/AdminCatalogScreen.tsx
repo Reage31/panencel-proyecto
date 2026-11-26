@@ -67,6 +67,20 @@ export function AdminCatalogScreen({
           </Text>
         </View>
         <Text style={styles.category}>{item.category || 'Sin categoría'}</Text>
+        {/* Descripción y existencias (se actualizan en tiempo real). */}
+        <View style={styles.detailRow}>
+          <Text style={styles.description} numberOfLines={2}>
+            {item.description || 'Sin descripción'}
+          </Text>
+          <Text
+            style={[
+              styles.stock,
+              item.stock === 0 ? styles.stockOut : item.stock <= 5 ? styles.stockLow : null,
+            ]}
+          >
+            {item.stock === 0 ? 'Agotado' : `${item.stock} ${item.stock === 1 ? 'pieza' : 'piezas'}`}
+          </Text>
+        </View>
         <Text style={styles.price}>${item.price.toFixed(2)}</Text>
       </View>
     </View>
@@ -78,7 +92,7 @@ export function AdminCatalogScreen({
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Catálogo</Text>
           <Text style={styles.subtitle}>
-            Vista previa de lo que ven tus clientes
+            Vista previa de lo que ven tus clientes · existencias en tiempo real
           </Text>
         </View>
         <Pressable
@@ -174,6 +188,11 @@ export function AdminCatalogScreen({
 }
 
 const styles = StyleSheet.create({
+  detailRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, marginTop: 4 },
+  description: { flex: 1, color: colors.textMuted, fontSize: 13 },
+  stock: { fontSize: 13, fontWeight: '800', color: colors.text },
+  stockLow: { color: colors.primaryDark },
+  stockOut: { color: colors.danger },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

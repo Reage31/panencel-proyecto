@@ -22,7 +22,9 @@ import {
   listCatalogs,
   saveCatalog,
 } from '../repositories/repositorycatalogos';
-import { classifyError } from '../supabase/errors';
+import { classifyError } from '../supabase/servererrors';
+import { isNetworkError } from '../supabase/async';
+import { normalizeForCompare } from '../supabase/localerrors';
 
 export function useCatalogsController(enabled: boolean = true) {
   // Lista de categorías que consume la pantalla.
@@ -40,14 +42,17 @@ export function useCatalogsController(enabled: boolean = true) {
    * Se ejecuta automáticamente al montar el controller y también manualmente 
    * cuando la pantalla pulsa "Reintentar" o después de guardar o eliminar una categoría.
    */
-  const refresh = useCallback(async () => {
-    if (!enabled) return;
+  const refresh = useCallback(async (): Promise<Catalog[] | null> => {
+    if (!enabled) return null;
     setLoading(true);
     setError('');
     try {
-      setCatalogs(await listCatalogs());
+      const latest = await listCatalogs();
+      setCatalogs(latest);
+      return latest;
     } catch (cause) {
       setError(classifyError(cause).message);
+      return null;
     } finally {
       setLoading(false);
     }
@@ -66,7 +71,19 @@ export function useCatalogsController(enabled: boolean = true) {
    */
   const save = useCallback(
     async (input: CatalogInput, id?: string) => {
-      await saveCatalog(input, id);
+      try {
+        await saveCatalog(input, id);
+      } catch (cause) {
+        // Al crear se hace un solo intento. Si falló por red, la categoría
+        // pudo haberse guardado de todos modos: se recarga la lista y, si ya
+        // aparece con ese nombre, se toma como guardada (evita duplicados).
+        if (!id && isNetworkError(cause)) {
+          const latest = await refresh();
+          const key = normalizeForCompare(input.name);
+          if (latest?.some((item) => normalizeForCompare(item.name) === key)) return;
+        }
+        throw cause;
+      }
       await refresh();
     },
     [refresh],

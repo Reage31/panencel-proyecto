@@ -80,12 +80,49 @@ export async function withTimeout<T>(
   ms: number,
   label: string,
 ): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) => {
-      setTimeout(() => reject(new TimeoutError(label)), ms);
-    }),
-  ]);
+  // Se guarda el timer para cancelarlo cuando la operación termina y no
+  // dejar temporizadores vivos en memoria.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new TimeoutError(label)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Indica si un error es un corte de red o un timeout (y por lo tanto vale
+ * la pena reintentar). Revisa el mensaje porque fetch y Supabase no usan
+ * un código fijo para estos casos.
+ */
+export function isNetworkError(error: unknown): boolean {
+  if (error instanceof TimeoutError) return true;
+  const raw =
+    error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string'
+      ? ((error as { message: string }).message)
+      : typeof error === 'string'
+        ? error
+        : '';
+  const lower = raw.toLowerCase();
+  return (
+    lower.includes('network request failed') ||
+    lower.includes('network error') ||
+    lower.includes('networkerror') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('fetcherror') ||
+    lower.includes('no internet') ||
+    lower.includes('internet connection') ||
+    lower.includes('offline') ||
+    lower.includes('timed out') ||
+    lower.includes('econnreset') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enotfound')
+  );
 }
 
 /**
@@ -161,13 +198,7 @@ export async function withRetry<T>(
     } catch (error) {
       lastError = error;
       const isLast = attempt === attempts - 1;
-      const retryable = shouldRetry
-        ? shouldRetry(error)
-        : error instanceof TimeoutError ||
-          (error instanceof Error &&
-            (error.message.toLowerCase().includes('network') ||
-              error.message.toLowerCase().includes('fetch') ||
-              error.message.toLowerCase().includes('connection')));
+      const retryable = shouldRetry ? shouldRetry(error) : isNetworkError(error);
 
       if (isLast || !retryable) throw error;
 

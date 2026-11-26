@@ -40,6 +40,8 @@ export interface ProductInput {
   price: number;
   available: boolean;
   catalogIds: string[];
+  /** Solo al crear: existencias con las que empieza el producto. */
+  initialStock?: number;
 }
 
 /**
@@ -70,7 +72,7 @@ export async function listProducts(): Promise<Product[]> {
       const [productsResult, categoriesResult, linksResult] = await Promise.all([
         client
           .from('products')
-          .select('id, name, description, price, emoji, is_available')
+          .select('id, name, description, price, emoji, is_available, stock')
           .order('name'),
         client.from('categories').select('id, name'),
         client.from('category_products').select('category_id, product_id'),
@@ -104,6 +106,7 @@ export async function listProducts(): Promise<Product[]> {
           emoji: product.emoji,
           available: product.is_available,
           catalogIds,
+          stock: product.stock ?? 0,
         };
       });
     },
@@ -153,6 +156,7 @@ export async function saveProduct(
         p_price: input.price,
         p_is_available: input.available,
         p_category_ids: input.catalogIds,
+        p_initial_stock: productId ? 0 : input.initialStock ?? 0,
       });
       if (error) throw error;
       return data as string;
@@ -191,4 +195,90 @@ export async function deleteProduct(productId: string): Promise<void> {
     },
     { label: 'eliminar producto' },
   );
+}
+
+/**
+ * Suma (delta positivo) o resta (delta negativo) existencias de un producto.
+ * `requestId` identifica el movimiento: si la red falla y se reintenta con
+ * el mismo id, el servidor no lo aplica dos veces. Devuelve las existencias
+ * nuevas.
+ */
+export async function adjustStock(
+  productId: string,
+  delta: number,
+  requestId: string,
+): Promise<number> {
+  return withRetry(
+    async () => {
+      const { data, error } = await requireSupabase().rpc('admin_adjust_stock', {
+        p_product_id: productId,
+        p_delta: delta,
+        p_request_id: requestId,
+      });
+      if (error) throw error;
+      return Number((data as { stock?: number } | null)?.stock ?? 0);
+    },
+    { label: 'cambiar existencias' },
+  );
+}
+
+/** Cambios de un producto que llegan en tiempo real desde la base. */
+export interface ProductLiveChange {
+  id: string;
+  stock: number;
+  available: boolean;
+  price: number;
+  name: string;
+  description: string;
+  emoji: string;
+}
+
+/**
+ * Escucha en tiempo real (Supabase Realtime, por WebSocket) los cambios de
+ * la tabla products. Cuando se edita un producto (por ejemplo, cambian sus
+ * existencias al apartar o al sumar/restar), llama a `onUpdate` con los
+ * datos nuevos. Si se crea o borra uno, llama a `onListChanged` para
+ * recargar la lista completa. `onReconnected` avisa cuando la conexión se
+ * recupera tras un corte, para recargar lo que se haya perdido.
+ * Devuelve una función para dejar de escuchar.
+ */
+export function subscribeToProducts(handlers: {
+  onUpdate: (change: ProductLiveChange) => void;
+  onListChanged: () => void;
+  onReconnected: () => void;
+}): () => void {
+  const client = requireSupabase();
+  let connectedBefore = false;
+  const channel = client
+    .channel('panencel-productos')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'products' },
+      (payload) => {
+        if (payload.eventType === 'UPDATE') {
+          const row = payload.new as Record<string, unknown>;
+          handlers.onUpdate({
+            id: String(row.id),
+            stock: Number(row.stock ?? 0),
+            available: Boolean(row.is_available),
+            price: Number(row.price ?? 0),
+            name: String(row.name ?? ''),
+            description: String(row.description ?? ''),
+            emoji: String(row.emoji ?? ''),
+          });
+        } else {
+          handlers.onListChanged();
+        }
+      },
+    )
+    .subscribe((status) => {
+      if (status !== 'SUBSCRIBED') return;
+      // La primera conexión no necesita recargar (la lista ya se cargó).
+      if (connectedBefore) handlers.onReconnected();
+      connectedBefore = true;
+    });
+
+  return () => {
+    void client.removeChannel(channel);
+  };
 }

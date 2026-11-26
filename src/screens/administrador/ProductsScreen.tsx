@@ -66,6 +66,9 @@ export function ProductsScreen({
                 <Text style={styles.description}>{product.description}</Text>
               ) : null}
               <Text style={styles.price}>{formatMXN(product.price)}</Text>
+              <Text style={[styles.stock, product.stock === 0 && styles.stockOut]}>
+                {product.stock === 0 ? 'Agotado' : `Existencias: ${product.stock}`}
+              </Text>
               <Text style={styles.category}>
                 {product.category || 'Sin categoría'}
               </Text>
@@ -100,6 +103,8 @@ export function ProductsScreen({
 }
 
 const styles = StyleSheet.create({
+  stock: { fontSize: 13, fontWeight: '700', color: colors.textMuted },
+  stockOut: { color: colors.danger },
   back: { color: colors.primaryDark, fontSize: 16, fontWeight: '800', marginBottom: spacing.md },
   card: {
     marginTop: spacing.md,

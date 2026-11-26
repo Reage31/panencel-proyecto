@@ -13,6 +13,19 @@ import { useAuth } from '../context/AuthContext';
 import { changePassword } from '../repositories/repositoryauth';
 import { updateProfile } from '../repositories/repositoryperfil';
 import { colors, radius, spacing } from '../theme';
+import { FieldError } from '../components/AppInput';
+import { classifyError } from '../supabase/servererrors';
+import {
+  FieldErrors,
+  LIMITS,
+  isValid,
+  validateNewPassword,
+  validatePasswordConfirm,
+  validatePersonName,
+  validateUsername,
+} from '../supabase/localerrors';
+
+type ProfileField = 'fullName' | 'username' | 'newPassword' | 'confirmPassword';
 
 interface Props {
   onBack: () => void;
@@ -28,18 +41,25 @@ export function PerfilScreen({ onBack }: Props) {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
+  const [errors, setErrors] = useState<FieldErrors<ProfileField>>({});
+
+  // Al escribir se borra el error de ese campo.
+  const edit = (field: ProfileField, setter: (value: string) => void) => (value: string) => {
+    setter(value);
+    if (errors[field]) setErrors((prev) => ({ ...prev, [field]: '' }));
+  };
 
   const handleSaveProfile = async () => {
-    if (!fullName.trim()) {
-      Alert.alert('Falta el nombre', 'Escribe tu nombre.');
-      return;
-    }
     const trimmedUser = username.trim();
-    if (trimmedUser && !/^[a-zA-Z0-9_]{3,30}$/.test(trimmedUser)) {
-      Alert.alert(
-        'Nombre de usuario inválido',
-        'Debe tener entre 3 y 30 caracteres alfanuméricos o guiones bajos.',
-      );
+    const nextErrors: FieldErrors<ProfileField> = {
+      fullName: validatePersonName(fullName),
+      username: validateUsername(trimmedUser, false),
+    };
+    setErrors((prev) => ({ ...prev, ...nextErrors }));
+    if (!isValid(nextErrors)) return;
+    // Si no cambió nada, no tiene caso llamar al servidor.
+    if (fullName.trim() === (user?.name ?? '') && trimmedUser === (user?.username ?? '')) {
+      Alert.alert('Sin cambios', 'No modificaste tu nombre ni tu nombre de usuario.');
       return;
     }
     setSavingProfile(true);
@@ -51,27 +71,19 @@ export function PerfilScreen({ onBack }: Props) {
       await refreshProfile();
       Alert.alert('Listo', 'Tus datos se actualizaron correctamente.');
     } catch (cause) {
-      Alert.alert(
-        'No se pudo guardar',
-        cause instanceof Error ? cause.message : 'Inténtalo de nuevo.',
-      );
+      Alert.alert('No se pudo guardar', classifyError(cause).message);
     } finally {
       setSavingProfile(false);
     }
   };
 
   const handleChangePassword = async () => {
-    if (newPassword.length < 6) {
-      Alert.alert('Contraseña corta', 'Usa al menos 6 caracteres.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      Alert.alert(
-        'Las contraseñas no coinciden',
-        'Verifica tu nueva contraseña.',
-      );
-      return;
-    }
+    const nextErrors: FieldErrors<ProfileField> = {
+      newPassword: validateNewPassword(newPassword),
+      confirmPassword: validatePasswordConfirm(newPassword, confirmPassword),
+    };
+    setErrors((prev) => ({ ...prev, ...nextErrors }));
+    if (!isValid(nextErrors)) return;
     setSavingPassword(true);
     try {
       await changePassword(newPassword);
@@ -79,10 +91,7 @@ export function PerfilScreen({ onBack }: Props) {
       setConfirmPassword('');
       Alert.alert('Listo', 'Tu contraseña se actualizó.');
     } catch (cause) {
-      Alert.alert(
-        'No se pudo cambiar la contraseña',
-        cause instanceof Error ? cause.message : 'Inténtalo de nuevo.',
-      );
+      Alert.alert('No se pudo cambiar la contraseña', classifyError(cause).message);
     } finally {
       setSavingPassword(false);
     }
@@ -107,24 +116,26 @@ export function PerfilScreen({ onBack }: Props) {
         <Text style={styles.label}>Nombre</Text>
         <TextInput
           value={fullName}
-          onChangeText={setFullName}
+          onChangeText={edit('fullName', setFullName)}
           placeholder="Tu nombre"
           placeholderTextColor={colors.textMuted}
-          maxLength={80}
-          style={styles.input}
+          maxLength={LIMITS.personName}
+          style={[styles.input, !!errors.fullName && styles.inputError]}
         />
+        <FieldError message={errors.fullName} />
 
         <Text style={styles.label}>Nombre de usuario</Text>
         <TextInput
           value={username}
-          onChangeText={setUsername}
+          onChangeText={edit('username', setUsername)}
           placeholder="Ej. juan_perez"
           placeholderTextColor={colors.textMuted}
           autoCapitalize="none"
           autoCorrect={false}
           maxLength={30}
-          style={styles.input}
+          style={[styles.input, !!errors.username && styles.inputError]}
         />
+        <FieldError message={errors.username} />
         <Text style={styles.helper}>
           Con esto podrás iniciar sesión en lugar de tu correo. 3 a 30 caracteres
           alfanuméricos o guiones bajos.
@@ -145,22 +156,26 @@ export function PerfilScreen({ onBack }: Props) {
         <Text style={styles.label}>Nueva contraseña</Text>
         <TextInput
           value={newPassword}
-          onChangeText={setNewPassword}
-          placeholder="Mínimo 6 caracteres"
+          onChangeText={edit('newPassword', setNewPassword)}
+          placeholder="Mínimo 6, con letras y números"
           placeholderTextColor={colors.textMuted}
           secureTextEntry
-          style={styles.input}
+          maxLength={LIMITS.passwordMax}
+          style={[styles.input, !!errors.newPassword && styles.inputError]}
         />
+        <FieldError message={errors.newPassword} />
 
         <Text style={styles.label}>Confirmar contraseña</Text>
         <TextInput
           value={confirmPassword}
-          onChangeText={setConfirmPassword}
+          onChangeText={edit('confirmPassword', setConfirmPassword)}
           placeholder="Repite la nueva contraseña"
           placeholderTextColor={colors.textMuted}
           secureTextEntry
-          style={styles.input}
+          maxLength={LIMITS.passwordMax}
+          style={[styles.input, !!errors.confirmPassword && styles.inputError]}
         />
+        <FieldError message={errors.confirmPassword} />
 
         <View style={{ marginTop: spacing.md }}>
           <AppButton
@@ -213,6 +228,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.text,
   },
+  inputError: { borderColor: colors.danger, borderWidth: 1.5 },
   helper: {
     marginTop: spacing.xs,
     color: colors.textMuted,

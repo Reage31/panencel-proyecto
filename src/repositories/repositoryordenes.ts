@@ -27,7 +27,7 @@
  *     → Supabase (SELECT o RPC)
  * ─────────────────────────────────────────────────────────────────────────
  */
-import { Order } from '../models/pedido';
+import { CancelReason, Order, OrderSettings } from '../models/pedido';
 import { requireSupabase } from '../supabase/client';
 import { withRetry } from '../supabase/async';
 
@@ -52,7 +52,39 @@ interface OrderRow {
   paid_at: string | null;
   completed_at: string | null;
   created_at: string;
+  expires_at: string | null;
+  extensions_used: number;
+  decision_deadline: string | null;
+  cancel_reason: string | null;
   order_items: OrderItemRow[];
+}
+
+/**
+ * Estado de un pedido que devuelven las funciones del servidor después de
+ * crear, extender, cancelar o entregar (función SQL order_state_json).
+ */
+export interface OrderStateResult {
+  code: string;
+  fulfillmentStatus: Order['fulfillmentStatus'];
+  paymentStatus: Order['paymentStatus'];
+  expiresAt: string | null;
+  extensionsUsed: number;
+  decisionDeadline: string | null;
+  cancelReason: CancelReason | null;
+}
+
+/** Convierte el JSON de order_state_json al formato de la app. */
+function mapOrderState(raw: unknown): OrderStateResult {
+  const data = (raw ?? {}) as Record<string, unknown>;
+  return {
+    code: String(data.code ?? ''),
+    fulfillmentStatus: data.fulfillment_status as Order['fulfillmentStatus'],
+    paymentStatus: data.payment_status as Order['paymentStatus'],
+    expiresAt: (data.expires_at as string | null) ?? null,
+    extensionsUsed: Number(data.extensions_used ?? 0),
+    decisionDeadline: (data.decision_deadline as string | null) ?? null,
+    cancelReason: (data.cancel_reason as CancelReason | null) ?? null,
+  };
 }
 
 /**
@@ -85,6 +117,10 @@ function mapOrderRow(row: OrderRow): Order {
     fulfillmentStatus: row.fulfillment_status as Order['fulfillmentStatus'],
     createdAt: row.created_at,
     items,
+    expiresAt: row.expires_at,
+    extensionsUsed: row.extensions_used ?? 0,
+    decisionDeadline: row.decision_deadline,
+    cancelReason: row.cancel_reason as CancelReason | null,
   };
 }
 
@@ -110,7 +146,7 @@ export async function listOrders(): Promise<Order[]> {
       const { data, error } = await client
         .from('orders')
         .select(
-          'id, code, customer_id, payment_method, payment_status, fulfillment_status, total_amount, paid_at, completed_at, created_at, order_items(product_id, product_name, unit_price, quantity, line_total)',
+          'id, code, customer_id, payment_method, payment_status, fulfillment_status, total_amount, paid_at, completed_at, created_at, expires_at, extensions_used, decision_deadline, cancel_reason, order_items(product_id, product_name, unit_price, quantity, line_total)',
         )
         .order('created_at', { ascending: false });
 
@@ -127,6 +163,8 @@ export interface CreateOrderResult {
   total_amount: number;
   payment_status: 'pending' | 'paid';
   replayed: boolean;
+  /** Estado completo (incluye la hora de expiración del apartado). */
+  state: OrderStateResult;
 }
 
 /**
@@ -202,6 +240,7 @@ export async function createOrder(
         total_amount: Number(result.total_amount),
         payment_status: result.payment_status,
         replayed: Boolean(result.replayed),
+        state: mapOrderState(data),
       };
     },
     { label: 'crear pedido', timeoutMs: 20000, attempts: 3 },
@@ -257,20 +296,78 @@ export async function adminConfirmCashPayment(code: string): Promise<void> {
  * actual sin cambiar nada. Eso permite reintentos seguros.
  *
  * Retry completo porque es idempotente en el servidor.
+ *
+ * acceptExpired: el admin acepta un pedido en efectivo ya expirado; el
+ * servidor vuelve a apartar las existencias y lo cobra en el mismo paso.
  */
 export async function adminCompleteOrder(
   code: string,
   qrCode: string,
-): Promise<void> {
+  acceptExpired: boolean = false,
+): Promise<OrderStateResult> {
   return withRetry(
     async () => {
       const client = requireSupabase();
-      const { error } = await client.rpc('admin_complete_order', {
+      const { data, error } = await client.rpc('admin_complete_order', {
         p_order_code: code,
         p_qr_code: qrCode,
+        p_accept_expired: acceptExpired,
       });
       if (error) throw error;
+      return mapOrderState(data);
     },
     { label: 'completar pedido' },
+  );
+}
+
+/**
+ * Extiende un pedido con tarjeta que ya expiró (máximo 2 veces). Es seguro
+ * reintentar: si la extensión ya se aplicó, el servidor no extiende de nuevo.
+ */
+export async function extendOrder(code: string): Promise<OrderStateResult> {
+  return withRetry(
+    async () => {
+      const { data, error } = await requireSupabase().rpc('extend_order', {
+        p_order_code: code,
+      });
+      if (error) throw error;
+      return mapOrderState(data);
+    },
+    { label: 'extender pedido' },
+  );
+}
+
+/**
+ * Cancela un pedido (el cliente dueño o el admin). Devuelve las existencias
+ * y marca el pago como devuelto si era con tarjeta. Seguro de reintentar.
+ */
+export async function cancelOrder(code: string): Promise<OrderStateResult> {
+  return withRetry(
+    async () => {
+      const { data, error } = await requireSupabase().rpc('cancel_order', {
+        p_order_code: code,
+      });
+      if (error) throw error;
+      return mapOrderState(data);
+    },
+    { label: 'cancelar pedido' },
+  );
+}
+
+/** Lee del servidor los tiempos del apartado (duración, extensión, respuesta). */
+export async function getOrderSettings(): Promise<OrderSettings> {
+  return withRetry(
+    async () => {
+      const { data, error } = await requireSupabase().rpc('order_settings');
+      if (error) throw error;
+      const raw = (data ?? {}) as Record<string, unknown>;
+      return {
+        holdSeconds: Number(raw.hold_seconds ?? 180),
+        extensionSeconds: Number(raw.extension_seconds ?? 60),
+        decisionSeconds: Number(raw.decision_seconds ?? 120),
+        maxExtensions: Number(raw.max_extensions ?? 2),
+      };
+    },
+    { label: 'cargar configuración de pedidos' },
   );
 }

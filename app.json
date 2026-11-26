@@ -23,6 +23,7 @@
     },
     "plugins": [
       "expo-status-bar",
+      "expo-notifications",
       [
         "expo-camera",
         {

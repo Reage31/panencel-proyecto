@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   BackHandler,
   StyleSheet,
   Text,
@@ -15,6 +16,8 @@ import { Order, PaymentMethod } from './src/models/pedido';
 import { useCatalogsController } from './src/controllers/controllercatalogo';
 import { useProductsController } from './src/controllers/controllerproducto';
 import { useOrdersController } from './src/controllers/controllerorden';
+import { useOrderNotifications } from './src/controllers/controllernotificaciones';
+import { formatTime } from './src/components/ExpiryCountdown';
 import { useSalesController } from './src/controllers/controllerventas';
 import { Period } from './src/models/periodo';
 import { CatalogInput } from './src/repositories/repositorycatalogos';
@@ -36,8 +39,10 @@ import { SalesSummaryScreen } from './src/screens/administrador/SalesSummaryScre
 import { MyOrderScreen } from './src/screens/cliente/MyOrderScreen';
 import { PerfilScreen } from './src/screens/PerfilScreen';
 import { AdminCatalogScreen } from './src/screens/administrador/AdminCatalogScreen';
+import { ConnectionErrorScreen } from './src/screens/ConnectionErrorScreen';
 import { colors, spacing } from './src/theme';
-import { classifyError } from './src/supabase/errors';
+import { classifyError } from './src/supabase/servererrors';
+import { isNetworkError } from './src/supabase/async';
 
 
 type Screen =
@@ -70,13 +75,24 @@ export default function App() {
 }
 
 function AppContent() {
-  const { user, loading: authLoading, logout } = useAuth();
+  const {
+    user,
+    loading: authLoading,
+    logout,
+    authError,
+    hasSession,
+    offline,
+    refreshProfile,
+  } = useAuth();
   const { clear, count, lines, total, setProducts: setCartProducts } = useCart();
   const [screen, setScreen] = useState<Screen>('login');
   const [order, setOrder] = useState<Order | null>(null);
   const [editingCatalogId, setEditingCatalogId] = useState<string | null>(null);
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [salesPeriod, setSalesPeriod] = useState<Period>('today');
+  // Pedidos que el admin escaneó o tecleó (el más reciente primero). Vive
+  // aquí para no perderse al cambiar entre Panel, Pedidos y Menú.
+  const [scannedCodes, setScannedCodes] = useState<string[]>([]);
   const isAdmin = user?.role === 'admin';
   const dataEnabled = !authLoading && !!user;
 
@@ -104,6 +120,7 @@ function AppContent() {
     refresh: refreshProducts,
     save: saveProduct,
     remove: removeProduct,
+    adjustStock,
   } = useProductsController(dataEnabled);
 
     const {
@@ -114,6 +131,9 @@ function AppContent() {
     checkout,
     confirmCashPayment,
     markCompleted,
+    extend: extendOrder,
+    cancel: cancelOrder,
+    settings: orderSettings,
     resetPendingCheckout,
   } = useOrdersController(dataEnabled);
 
@@ -189,10 +209,46 @@ function AppContent() {
       clear();
       setScreen('login');
       setOrder(null);
+      setScannedCodes([]);
     } catch (cause) {
       Alert.alert('No se pudo cerrar sesión', classifyError(cause).message);
     }
   };
+
+  // ── Recarga al volver a la app ────────────────────────────────────────
+  // Si la app estuvo en segundo plano (o sin señal) y el usuario regresa,
+  // se recargan catálogo, productos y pedidos para no mostrar datos viejos.
+  useEffect(() => {
+    if (!dataEnabled) return;
+    let previous = AppState.currentState;
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (previous !== 'active' && next === 'active') {
+        handleRefreshAll();
+        void refreshOrders();
+      }
+      previous = next;
+    });
+    return () => subscription.remove();
+  }, [dataEnabled, handleRefreshAll, refreshOrders]);
+
+  // ── Recarga de pedidos al entrar a sus pantallas ──────────────────────
+  // Antes la lista solo se cargaba al iniciar sesión, y los pedidos nuevos
+  // no aparecían. Ahora se recarga cada vez que se abre Pedidos o Mis pedidos.
+  useEffect(() => {
+    if (dataEnabled && (screen === 'orders' || screen === 'my-orders')) {
+      void refreshOrders();
+    }
+  }, [dataEnabled, screen, refreshOrders]);
+
+  // ── Pantalla inicial tras iniciar sesión ──────────────────────────────
+  // Al iniciar sesión, `screen` seguía en 'login' aunque se mostrara el panel
+  // del admin, y por eso la barra superior (AdminNav) no aparecía en la
+  // pantalla de inicio. Aquí se lleva a la pantalla de inicio real.
+  useEffect(() => {
+    if (!authLoading && user && (screen === 'login' || screen === 'register')) {
+      setScreen(isAdmin ? 'admin-menu' : 'menu');
+    }
+  }, [authLoading, user, isAdmin, screen]);
 
   // ── Back físico (Android) ── se queda aquí por decisión de diseño ─────
   useEffect(() => {
@@ -247,6 +303,93 @@ function AppContent() {
     return () => subscription.remove();
   }, [user, isAdmin, screen, resetPendingCheckout]);
 
+  // ── Extender / cancelar pedidos ───────────────────────────────────────
+  // Cliente: extiende un pedido con tarjeta expirado. Avisa la nueva hora.
+  const handleExtendOrder = useCallback(
+    async (code: string) => {
+      try {
+        const state = await extendOrder(code);
+        Alert.alert(
+          'Apartado extendido',
+          state.expiresAt
+            ? `Tu pedido ${code} ahora vence a las ${formatTime(state.expiresAt)}.`
+            : `Tu pedido ${code} se extendió.`,
+        );
+        return true;
+      } catch (cause) {
+        Alert.alert('No se pudo extender', classifyError(cause).message);
+        void refreshOrders();
+        return false;
+      }
+    },
+    [extendOrder, refreshOrders],
+  );
+
+  // Cliente o admin: cancela un pedido. El servidor devuelve existencias,
+  // por eso también se recargan los productos.
+  const handleCancelOrder = useCallback(
+    async (code: string) => {
+      try {
+        const state = await cancelOrder(code);
+        void refreshProducts();
+        void refreshOrders();
+        if (!isAdmin) {
+          Alert.alert(
+            'Pedido cancelado',
+            state.paymentStatus === 'refunded'
+              ? `Cancelamos ${code} y te devolvimos tu dinero (simulado).`
+              : `Cancelamos ${code}.`,
+          );
+        }
+        return true;
+      } catch (cause) {
+        Alert.alert('No se pudo cancelar', classifyError(cause).message);
+        void refreshOrders();
+        return false;
+      }
+    },
+    [cancelOrder, refreshOrders, refreshProducts, isAdmin],
+  );
+
+  // Notificaciones locales de expiración (solo clientes con cuenta).
+  const notificationPermission = useOrderNotifications({
+    enabled: dataEnabled && user?.role === 'cliente',
+    orders,
+    settings: orderSettings,
+    onExtend: (code) => {
+      setScreen('my-orders');
+      void handleExtendOrder(code);
+    },
+    onCancel: (code) => {
+      setScreen('my-orders');
+      void handleCancelOrder(code);
+    },
+    onOpen: () => setScreen('my-orders'),
+    // Con la app abierta: aviso para extender o cancelar en cuanto expira.
+    onDecisionNeeded: (expired) => {
+      const left = orderSettings.maxExtensions - expired.extensionsUsed;
+      Alert.alert(
+        'Tu apartado expiró',
+        `Pedido ${expired.code}. Puedes extenderlo ${orderSettings.extensionSeconds} segundos más (te quedan ${left} de ${orderSettings.maxExtensions}) o cancelarlo.\n\nSi no respondes en ${orderSettings.decisionSeconds} segundos, se cancelará y se te devolverá el dinero (simulado).`,
+        [
+          { text: 'Después', style: 'cancel', onPress: () => setScreen('my-orders') },
+          {
+            text: 'Cancelar pedido',
+            style: 'destructive',
+            onPress: () => {
+              setScreen('my-orders');
+              void handleCancelOrder(expired.code);
+            },
+          },
+          {
+            text: `Extender ${orderSettings.extensionSeconds} s`,
+            onPress: () => void handleExtendOrder(expired.code),
+          },
+        ],
+      );
+    },
+  });
+
   // ── Checkout ──────────────────────────────────────────────────────────
   const handleConfirmOrder = async (method: PaymentMethod) => {
     if (creatingOrder) return;
@@ -256,8 +399,17 @@ function AppContent() {
       setOrder(newOrder);
       clear();
       setScreen('success');
+      // Las existencias bajaron: se recargan para el menú.
+      void refreshProducts();
     } catch (cause) {
-      Alert.alert('No se pudo crear el pedido', classifyError(cause).message);
+      // Si no alcanzaron las existencias, se recargan para ajustar el carrito.
+      if (!isNetworkError(cause)) void refreshProducts();
+      // Si fue un corte de red, se aclara que reintentar es seguro: el carrito
+      // sigue guardado y la clave del pedido evita duplicados.
+      const message = isNetworkError(cause)
+        ? `${classifyError(cause).message}\n\nTu carrito sigue guardado. Puedes volver a intentarlo sin riesgo de pedidos duplicados; revisa "Mis pedidos" cuando vuelva la señal.`
+        : classifyError(cause).message;
+      Alert.alert('No se pudo crear el pedido', message);
     } finally {
       setCreatingOrder(false);
     }
@@ -272,6 +424,16 @@ function AppContent() {
         <ActivityIndicator size="large" color={colors.primary} />
         <Text style={styles.loadingText}>Cargando sesión…</Text>
       </View>
+    );
+  } else if (!user && hasSession && offline) {
+    // Hay sesión guardada pero no internet: no se manda al login.
+    content = (
+      <ConnectionErrorScreen
+        message={authError}
+        retrying={authLoading}
+        onRetry={() => void refreshProfile()}
+        onLogout={handleLogout}
+      />
     );
   } else if (!user) {
     content =
@@ -325,12 +487,24 @@ function AppContent() {
         key={editingProduct?.id ?? 'new-product'}
         product={editingProduct}
         catalogs={catalogs}
+        existingNames={products
+          .filter((p) => p.id !== editingProduct?.id)
+          .map((p) => p.name)}
         onSave={async (values: ProductInput) => {
           try {
             await handleSaveProduct(values, editingProduct?.id);
             setScreen('products');
           } catch (cause) {
             Alert.alert('No se pudo guardar el producto', classifyError(cause).message);
+          }
+        }}
+        onAdjustStock={async (productId, delta) => {
+          try {
+            return await adjustStock(productId, delta);
+          } catch (cause) {
+            Alert.alert('No se pudieron cambiar las existencias', classifyError(cause).message);
+            void refreshProducts();
+            return null;
           }
         }}
         onCancel={() => setScreen('products')}
@@ -358,6 +532,9 @@ function AppContent() {
         key={editingCatalog?.id ?? 'new-catalog'}
         catalog={editingCatalog}
         products={products}
+        existingNames={catalogs
+          .filter((c) => c.id !== editingCatalog?.id)
+          .map((c) => c.name)}
         onSave={async (data: CatalogInput) => {
           try {
             await handleSaveCatalog(data, editingCatalog?.id);
@@ -379,17 +556,29 @@ function AppContent() {
         onConfirmCashPayment={async (code) => {
           try {
             await confirmCashPayment(code);
+            return true;
           } catch (cause) {
             Alert.alert('No se pudo confirmar el pago', classifyError(cause).message);
+            return false;
           }
         }}
-        onMarkCompleted={async (code, qrCode) => {
+        onMarkCompleted={async (code, qrCode, acceptExpired) => {
           try {
-            await markCompleted(code, qrCode);
+            await markCompleted(code, qrCode, acceptExpired);
+            if (acceptExpired) void refreshProducts();
+            return true;
           } catch (cause) {
             Alert.alert('No se pudo completar el pedido', classifyError(cause).message);
+            void refreshOrders();
+            return false;
           }
         }}
+        onCancelOrder={handleCancelOrder}
+        scannedCodes={scannedCodes}
+        onScanned={(code) =>
+          // Lo pone al principio sin repetirlo; guarda como máximo 20.
+          setScannedCodes((current) => [code, ...current.filter((c) => c !== code)].slice(0, 20))
+        }
       />
     );
   } else if (isAdmin && screen === 'menu') {
@@ -439,6 +628,10 @@ function AppContent() {
         error={ordersError}
         onRefresh={refreshOrders}
         onBack={() => setScreen('menu')}
+        settings={orderSettings}
+        onExtend={handleExtendOrder}
+        onCancel={handleCancelOrder}
+        notificationsBlocked={notificationPermission === 'denied'}
       />
     );
   } else if (screen === 'profile-edit') {

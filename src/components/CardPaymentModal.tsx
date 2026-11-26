@@ -3,6 +3,16 @@ import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleShee
 import { AppButton } from './AppButton';
 import { AppInput } from './AppInput';
 import { colors, radius, spacing } from '../theme';
+import {
+  FieldErrors,
+  isValid,
+  validateCardExpiry,
+  validateCardHolder,
+  validateCardNumber,
+  validateCvv,
+} from '../supabase/localerrors';
+
+type CardField = 'holder' | 'number' | 'expiry' | 'cvv';
 
 interface Props {
   visible: boolean;
@@ -23,6 +33,24 @@ export function CardPaymentModal({ visible, total, onClose, onPay }: Props) {
   const [number, setNumber] = useState('');
   const [expiry, setExpiry] = useState('');
   const [cvv, setCvv] = useState('');
+  const [errors, setErrors] = useState<FieldErrors<CardField>>({});
+
+  // Borra el error de un campo cuando el usuario lo corrige.
+  const clearError = (field: CardField) => {
+    if (errors[field]) setErrors((prev) => ({ ...prev, [field]: '' }));
+  };
+
+  // Revisa los datos de la tarjeta; solo si todo es válido continúa al pago.
+  const handlePay = () => {
+    const nextErrors: FieldErrors<CardField> = {
+      holder: validateCardHolder(holder),
+      number: validateCardNumber(number),
+      expiry: validateCardExpiry(expiry),
+      cvv: validateCvv(cvv),
+    };
+    setErrors(nextErrors);
+    if (isValid(nextErrors)) onPay();
+  };
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -53,14 +81,22 @@ export function CardPaymentModal({ visible, total, onClose, onPay }: Props) {
               placeholder="Como aparece en la tarjeta"
               autoCapitalize="characters"
               value={holder}
-              onChangeText={setHolder}
+              error={errors.holder}
+              onChangeText={(t) => {
+                setHolder(t);
+                clearError('holder');
+              }}
             />
             <AppInput
               label="Número de tarjeta"
               placeholder="0000 0000 0000 0000"
               keyboardType="number-pad"
               value={number}
-              onChangeText={(t) => setNumber(formatCard(t))}
+              error={errors.number}
+              onChangeText={(t) => {
+                setNumber(formatCard(t));
+                clearError('number');
+              }}
             />
             <View style={styles.row}>
               <View style={{ flex: 1 }}>
@@ -69,7 +105,11 @@ export function CardPaymentModal({ visible, total, onClose, onPay }: Props) {
                   placeholder="MM / AA"
                   keyboardType="number-pad"
                   value={expiry}
-                  onChangeText={(t) => setExpiry(formatExpiry(t))}
+                  error={errors.expiry}
+                  onChangeText={(t) => {
+                    setExpiry(formatExpiry(t));
+                    clearError('expiry');
+                  }}
                 />
               </View>
               <View style={{ flex: 1 }}>
@@ -80,12 +120,16 @@ export function CardPaymentModal({ visible, total, onClose, onPay }: Props) {
                   secureTextEntry
                   maxLength={4}
                   value={cvv}
-                  onChangeText={(t) => setCvv(digits(t))}
+                  error={errors.cvv}
+                  onChangeText={(t) => {
+                    setCvv(digits(t));
+                    clearError('cvv');
+                  }}
                 />
               </View>
             </View>
 
-            <AppButton variant="dark" title={`Pagar $${total.toFixed(2)} · Demo`} onPress={onPay} />
+            <AppButton variant="dark" title={`Pagar $${total.toFixed(2)} · Demo`} onPress={handlePay} />
           </ScrollView>
         </View>
       </KeyboardAvoidingView>

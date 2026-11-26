@@ -7,4 +7,6 @@ export interface Product {
   emoji: string;
   available: boolean;
   catalogIds: string[];
+  /** Existencias disponibles para apartar. */
+  stock: number;
 }

@@ -1,14 +1,20 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Session } from '@supabase/supabase-js';
 import { GUEST_USER } from '../fixtures/mockData';
 import { AuthResult } from '../models/resultado-autenticacion';
 import { Role, User } from '../models/user';
 import { supabase } from '../supabase/client';
+import { isNetworkError, withRetry, withTimeout } from '../supabase/async';
+import { classifyError } from '../supabase/servererrors';
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
   authError: string;
+  /** true si hay una sesión guardada aunque el perfil todavía no se pudo cargar. */
+  hasSession: boolean;
+  /** true si el perfil no cargó por falta de internet (no por sesión inválida). */
+  offline: boolean;
   login: (email: string, password: string) => Promise<AuthResult>;
   register: (
     name: string,
@@ -21,6 +27,9 @@ interface AuthContextValue {
   refreshProfile: () => Promise<void>;
 }
 
+const MISSING_CONFIG =
+  'Falta configurar Supabase. Revisa EXPO_PUBLIC_SUPABASE_URL y EXPO_PUBLIC_SUPABASE_ANON_KEY en panencel/.env.local.';
+
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -29,13 +38,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(Boolean(supabase));
   const [profileVersion, setProfileVersion] = useState(0);
-  const [authError, setAuthError] = useState(
-    supabase
-      ? ''
-      : 'Configura EXPO_PUBLIC_SUPABASE_URL y EXPO_PUBLIC_SUPABASE_ANON_KEY en panencel/.env.local.',
-  );
+  const [offline, setOffline] = useState(false);
+  const [authError, setAuthError] = useState(supabase ? '' : MISSING_CONFIG);
 
+  // Solo interesan el id y el correo: así renovar el token (que crea un
+  // objeto de sesión nuevo) no vuelve a descargar el perfil.
+  const sessionUserId = session?.user.id ?? null;
+  const sessionEmail = session?.user.email ?? '';
+
+  // Copia del usuario para leerlo dentro de callbacks sin recrearlos.
+  const userRef = useRef<User | null>(null);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  // Vuelve a pedir el perfil (botón "Reintentar" o después de editarlo).
+  // Solo muestra "Cargando sesión" si todavía no había un usuario cargado.
   const refreshProfile = useCallback(async () => {
+    setOffline(false);
+    setAuthError('');
+    if (!userRef.current) setLoading(true);
     setProfileVersion((v) => v + 1);
   }, []);
 
@@ -48,14 +70,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let receivedAuthEvent = false;
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
       receivedAuthEvent = true;
-      if (mounted) {
-        setSession(nextSession);
-        setSessionLoaded(true);
-        setAuthError('');
-        setLoading(Boolean(nextSession));
-        if (!nextSession) setUser(null);
+      if (!mounted) return;
+      setSession(nextSession);
+      setSessionLoaded(true);
+      // Renovar el token no debe mostrar la pantalla de "Cargando sesión".
+      if (event === 'TOKEN_REFRESHED') return;
+      setAuthError('');
+      setLoading(Boolean(nextSession));
+      if (!nextSession) {
+        setUser(null);
+        setOffline(false);
       }
     });
 
@@ -64,7 +90,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .then(({ data, error }) => {
         if (!mounted) return;
         if (error) {
-          setAuthError(error.message);
+          setAuthError(classifyError(error).message);
           setSessionLoaded(true);
           setLoading(false);
           return;
@@ -80,9 +106,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       })
       .catch((cause: unknown) => {
         if (!mounted) return;
-        setAuthError(
-          cause instanceof Error ? cause.message : 'No se pudo restaurar la sesión.',
-        );
+        setAuthError(classifyError(cause).message);
         setSessionLoaded(true);
         setLoading(false);
       });
@@ -94,42 +118,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!sessionLoaded || !session || !supabase) return;
+    if (!sessionLoaded || !sessionUserId || !supabase) return;
+    const client = supabase;
 
     let active = true;
     void (async () => {
       try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('id, full_name, role, username')
-          .eq('id', session.user.id)
-          .single();
+        // Reintenta ante cortes cortos; si la red sigue caída, avisa como
+        // "sin conexión" en vez de mandar al usuario al login.
+        const data = await withRetry(
+          async () => {
+            const { data: row, error } = await client
+              .from('profiles')
+              .select('id, full_name, role, username')
+              .eq('id', sessionUserId)
+              .single();
+            if (error) throw error;
+            return row;
+          },
+          { label: 'cargar perfil', timeoutMs: 10000 },
+        );
         if (!active) return;
-        if (error) {
-          setAuthError(`No se pudo cargar el perfil: ${error.message}`);
-          setUser(null);
-          setLoading(false);
-          return;
-        }
 
         const role: Role = data.role === 'admin' ? 'admin' : 'cliente';
         setUser({
           id: data.id,
           name: data.full_name,
-          email: session.user.email ?? '',
+          email: sessionEmail,
           role,
           username: data.username,
         });
+        setOffline(false);
         setAuthError('');
         setLoading(false);
       } catch (cause) {
         if (!active) return;
+        const network = isNetworkError(cause);
+        setOffline(network);
         setAuthError(
-          cause instanceof Error
-            ? `No se pudo cargar el perfil: ${cause.message}`
-            : 'No se pudo cargar el perfil.',
+          network
+            ? 'No hay conexión a internet. Tu sesión sigue guardada; reintenta cuando vuelva la señal.'
+            : `No se pudo cargar tu perfil. ${classifyError(cause).message}`,
         );
-        setUser(null);
+        // Si es por red se conserva el usuario que ya estaba cargado.
+        if (!network) setUser(null);
         setLoading(false);
       }
     })();
@@ -137,54 +169,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [session, sessionLoaded, profileVersion]);
+  }, [sessionLoaded, sessionUserId, sessionEmail, profileVersion]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
       loading,
       authError,
+      hasSession: Boolean(sessionUserId),
+      offline,
       login: async (email, password) => {
-        if (!supabase) {
-          return {
-            ok: false,
-            message:
-              'Configura Supabase en panencel/.env.local antes de iniciar sesión.',
-          };
+        if (!supabase) return { ok: false, message: MISSING_CONFIG };
+        const client = supabase;
+        try {
+          // Se reintenta solo si falla la red; contraseña incorrecta no se reintenta.
+          await withRetry(
+            async () => {
+              const { error } = await client.auth.signInWithPassword({
+                email: email.trim(),
+                password,
+              });
+              if (error) throw error;
+            },
+            { label: 'iniciar sesión', timeoutMs: 15000 },
+          );
+        } catch (cause) {
+          return { ok: false, message: classifyError(cause).message };
         }
-        const { error } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        });
-        if (error) return { ok: false, message: error.message };
         setAuthError('');
         return { ok: true };
       },
       register: async (name, email, password, username) => {
-        if (!supabase) {
+        if (!supabase) return { ok: false, message: MISSING_CONFIG };
+        const client = supabase;
+        try {
+          // Un solo intento: repetir un registro daría "ya existe la cuenta".
+          const { data, error } = await withTimeout(
+            client.auth.signUp({
+              email: email.trim(),
+              password,
+              options: {
+                data: {
+                  full_name: name.trim(),
+                  username: username?.trim() || null,
+                },
+              },
+            }),
+            20000,
+            'crear cuenta',
+          );
+          if (error) throw error;
           return {
-            ok: false,
-            message:
-              'Configura Supabase en panencel/.env.local antes de crear una cuenta.',
+            ok: true,
+            message: data.session
+              ? 'Tu cuenta se creó correctamente.'
+              : 'Cuenta creada. Revisa tu correo para confirmarla y después inicia sesión.',
           };
+        } catch (cause) {
+          return { ok: false, message: classifyError(cause).message };
         }
-        const { data, error } = await supabase.auth.signUp({
-          email: email.trim(),
-          password,
-          options: {
-            data: {
-              full_name: name.trim(),
-              username: username?.trim() || null,
-            },
-          },
-        });
-        if (error) return { ok: false, message: error.message };
-        return {
-          ok: true,
-          message: data.session
-            ? 'Tu cuenta se creó correctamente.'
-            : 'Cuenta creada.',
-        };
       },
       loginAsGuest: () => {
         setAuthError('');
@@ -196,13 +239,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         if (!supabase) throw new Error('La configuración de Supabase no está disponible.');
-        const { error } = await supabase.auth.signOut();
-        if (error) throw error;
+        try {
+          const { error } = await withTimeout(supabase.auth.signOut(), 8000, 'cerrar sesión');
+          if (error) throw error;
+        } catch {
+          // Sin internet no se puede avisar al servidor: se cierra la sesión
+          // solo en este teléfono para que el usuario no quede atrapado.
+          await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+        }
         setUser(null);
+        setOffline(false);
+        setAuthError('');
       },
       refreshProfile,
     }),
-    [authError, loading, user, refreshProfile],
+    [authError, loading, user, offline, sessionUserId, refreshProfile],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

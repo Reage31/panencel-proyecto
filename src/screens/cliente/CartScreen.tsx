@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../../components/AppButton';
-import { useCart } from '../../context/CartContext';
+import { maxQtyFor, useCart } from '../../context/CartContext';
 import { colors, radius, spacing } from '../../theme';
 
 interface Props {
@@ -56,6 +56,9 @@ export function CartScreen({ onBack, onContinue }: Props) {
 
               <View style={styles.right}>
                 <Text style={styles.lineTotal}>{money(qty * product.price)}</Text>
+                {qty >= product.stock ? (
+                  <Text style={styles.stockHint}>Son todas las existencias</Text>
+                ) : null}
                 <View style={styles.qtyRow}>
                   <Pressable
                     style={styles.qtyBtn}
@@ -68,8 +71,9 @@ export function CartScreen({ onBack, onContinue }: Props) {
                   </Pressable>
                   <Text style={styles.qty}>{qty}</Text>
                   <Pressable
-                    style={styles.qtyBtn}
+                    style={[styles.qtyBtn, qty >= maxQtyFor(product) && { opacity: 0.4 }]}
                     onPress={() => add(product)}
+                    disabled={qty >= maxQtyFor(product)}
                     hitSlop={8}
                     accessibilityRole="button"
                     accessibilityLabel={`Agregar una unidad de ${product.name}`}
@@ -117,6 +121,7 @@ const styles = StyleSheet.create({
   right: { alignItems: 'flex-end', gap: spacing.sm },
   lineTotal: { fontWeight: '800', color: colors.primaryDark },
 
+  stockHint: { color: colors.danger, fontSize: 11, fontWeight: '700' },
   qtyRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   qtyBtn: {
     width: 32,

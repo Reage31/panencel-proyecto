@@ -126,13 +126,20 @@ export type Database = {
           completed_at: string | null
           created_at: string
           customer_id: string
+          cancel_reason: string | null
+          cancelled_at: string | null
+          decision_deadline: string | null
+          expires_at: string | null
+          extensions_used: number
           fulfillment_status: string
           id: string
+          idempotency_key: string | null
           paid_at: string | null
           paid_validated_by: string | null
           payment_method: string
           payment_reference: string | null
           payment_status: string
+          stock_reserved: boolean
           total_amount: number
           updated_at: string
         }
@@ -141,13 +148,20 @@ export type Database = {
           completed_at?: string | null
           created_at?: string
           customer_id: string
+          cancel_reason?: string | null
+          cancelled_at?: string | null
+          decision_deadline?: string | null
+          expires_at?: string | null
+          extensions_used?: number
           fulfillment_status?: string
           id?: string
+          idempotency_key?: string | null
           paid_at?: string | null
           paid_validated_by?: string | null
           payment_method: string
           payment_reference?: string | null
           payment_status?: string
+          stock_reserved?: boolean
           total_amount: number
           updated_at?: string
         }
@@ -156,13 +170,20 @@ export type Database = {
           completed_at?: string | null
           created_at?: string
           customer_id?: string
+          cancel_reason?: string | null
+          cancelled_at?: string | null
+          decision_deadline?: string | null
+          expires_at?: string | null
+          extensions_used?: number
           fulfillment_status?: string
           id?: string
+          idempotency_key?: string | null
           paid_at?: string | null
           paid_validated_by?: string | null
           payment_method?: string
           payment_reference?: string | null
           payment_status?: string
+          stock_reserved?: boolean
           total_amount?: number
           updated_at?: string
         }
@@ -192,6 +213,7 @@ export type Database = {
           is_available: boolean
           name: string
           price: number
+          stock: number
           updated_at: string
         }
         Insert: {
@@ -202,6 +224,7 @@ export type Database = {
           is_available?: boolean
           name: string
           price: number
+          stock?: number
           updated_at?: string
         }
         Update: {
@@ -212,7 +235,35 @@ export type Database = {
           is_available?: boolean
           name?: string
           price?: number
+          stock?: number
           updated_at?: string
+        }
+        Relationships: []
+      }
+      stock_movements: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          delta: number
+          id: string
+          product_id: string
+          stock_after: number
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          delta: number
+          id: string
+          product_id: string
+          stock_after: number
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          delta?: number
+          id?: string
+          product_id?: string
+          stock_after?: number
         }
         Relationships: []
       }
@@ -274,8 +325,12 @@ export type Database = {
       }
     }
     Functions: {
+      admin_adjust_stock: {
+        Args: { p_product_id: string; p_delta: number; p_request_id: string }
+        Returns: Json
+      }
       admin_complete_order: {
-        Args: { p_order_code: string; p_qr_code: string }
+        Args: { p_order_code: string; p_qr_code: string; p_accept_expired?: boolean }
         Returns: Json
       }
       admin_confirm_cash_payment: {
@@ -302,9 +357,11 @@ export type Database = {
           p_name: string
           p_price: number
           p_product_id: string | null
+          p_initial_stock?: number
         }
         Returns: string
       }
+      cancel_order: { Args: { p_order_code: string }; Returns: Json }
       check_username_available: {
         Args: { p_username: string }
         Returns: boolean
@@ -318,7 +375,9 @@ export type Database = {
         }
         Returns: Json
       }
+      extend_order: { Args: { p_order_code: string }; Returns: Json }
       is_admin: { Args: never; Returns: boolean }
+      order_settings: { Args: never; Returns: Json }
       resolve_login_email: {
         Args: { p_identifier: string }
         Returns: string | null

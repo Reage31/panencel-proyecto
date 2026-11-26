@@ -5,6 +5,23 @@ import { AppInput } from '../components/AppInput';
 import { useAuth } from '../context/AuthContext';
 import { resolveLoginEmail } from '../repositories/repositoryauth';
 import { colors, spacing } from '../theme';
+import { classifyError } from '../supabase/servererrors';
+import { validateEmail } from '../supabase/localerrors';
+
+/**
+ * Revisa el campo "correo o usuario" del login. Si tiene @ se valida como
+ * correo; si no, como nombre de usuario (sin espacios ni símbolos).
+ */
+function validateIdentifier(value: string): string {
+  const text = value.trim();
+  if (!text) return 'Escribe tu correo o tu nombre de usuario.';
+  if (text.includes('@')) return validateEmail(text);
+  if (/\s/.test(text)) return 'El nombre de usuario no lleva espacios.';
+  if (!/^[a-zA-Z0-9_]{3,30}$/.test(text)) {
+    return 'El nombre de usuario solo tiene letras, números o guion bajo (3 a 30).';
+  }
+  return '';
+}
 
 interface Props {
   onGoRegister: () => void;
@@ -15,21 +32,24 @@ export function LoginScreen({ onGoRegister }: Props) {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<{ identifier?: string; password?: string }>({});
   const [submitting, setSubmitting] = useState(false);
 
   const handleLogin = async () => {
     const trimmed = identifier.trim();
-    if (!trimmed || !password) {
-      setError('Ingresa tu correo o usuario y contraseña.');
-      return;
-    }
+    const nextErrors = {
+      identifier: validateIdentifier(trimmed),
+      password: password ? '' : 'Escribe tu contraseña.',
+    };
+    setFieldErrors(nextErrors);
+    if (nextErrors.identifier || nextErrors.password) return;
     setSubmitting(true);
     try {
       let email = trimmed;
       if (!trimmed.includes('@')) {
         const resolved = await resolveLoginEmail(trimmed);
         if (!resolved) {
-          setError('Credenciales inválidas.');
+          setError('Usuario o contraseña incorrectos.');
           return;
         }
         email = resolved;
@@ -37,7 +57,7 @@ export function LoginScreen({ onGoRegister }: Props) {
       const result = await login(email, password);
       if (!result.ok) setError(result.message);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'No se pudo iniciar sesión.');
+      setError(classifyError(cause).message);
     } finally {
       setSubmitting(false);
     }
@@ -57,9 +77,13 @@ export function LoginScreen({ onGoRegister }: Props) {
           label="Correo o nombre de usuario"
           placeholder="correo@ejemplo.com o juan_perez"
           value={identifier}
+          autoCorrect={false}
+          keyboardType="email-address"
+          error={fieldErrors.identifier}
           onChangeText={(t) => {
             setIdentifier(t);
             setError('');
+            setFieldErrors((prev) => ({ ...prev, identifier: '' }));
           }}
         />
         <AppInput
@@ -67,9 +91,11 @@ export function LoginScreen({ onGoRegister }: Props) {
           placeholder="••••••"
           secure
           value={password}
+          error={fieldErrors.password}
           onChangeText={(t) => {
             setPassword(t);
             setError('');
+            setFieldErrors((prev) => ({ ...prev, password: '' }));
           }}
         />
 

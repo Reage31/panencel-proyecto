@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../../components/AppButton';
 import { OrderPreview } from '../../components/OrderPreview';
 import { QrPlaceholder } from '../../components/QrPlaceholder';
+import { ExpiryCountdown } from '../../components/ExpiryCountdown';
 import { Order } from '../../models/pedido';
 import { colors, radius, spacing } from '../../theme';
 
@@ -32,6 +33,16 @@ export function OrderSuccessScreen({ order, onNewOrder }: Props) {
           <QrPlaceholder seed={`PANENCEL:ORDER:${order.code}`} />
         </View>
         <Text style={styles.qrCaption}>Presenta este QR en el establecimiento.</Text>
+        {order.expiresAt ? (
+          <View style={styles.expiry}>
+            <ExpiryCountdown deadline={order.expiresAt} label="Recógelo antes de las" />
+            <Text style={styles.expiryHint}>
+              {order.method === 'tarjeta'
+                ? 'Si no llegas a tiempo, te avisaremos para que extiendas el apartado o lo canceles.'
+                : 'Si llegas después, el encargado decidirá si todavía puede entregártelo.'}
+            </Text>
+          </View>
+        ) : null}
         <OrderPreview order={order} showCode={false} />
       </View>
 
@@ -68,6 +79,8 @@ const styles = StyleSheet.create({
   codeLabel: { textAlign: 'center', fontSize: 12, fontWeight: '700', letterSpacing: 1.5, color: colors.text, marginTop: spacing.sm },
   code: { textAlign: 'center', fontSize: 34, fontWeight: '800', color: colors.text, marginVertical: spacing.md },
   qr: { alignItems: 'center' },
+  expiry: { alignItems: 'center', gap: 4, marginBottom: spacing.sm },
+  expiryHint: { color: colors.muted, fontSize: 12, textAlign: 'center' },
   qrCaption: { textAlign: 'center', color: colors.muted, marginVertical: spacing.sm },
   note: { backgroundColor: colors.cream, borderRadius: radius.md, padding: spacing.md, marginVertical: spacing.md },
   noteText: { color: colors.muted },

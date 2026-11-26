@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../../components/AppButton';
 import { useAuth } from '../../context/AuthContext';
-import { useCart } from '../../context/CartContext';
+import { maxQtyFor, useCart } from '../../context/CartContext';
 import { Catalog } from '../../models/catalogo';
 import { Product } from '../../models/producto';
 import { colors, radius, spacing } from '../../theme';
@@ -57,15 +57,23 @@ export function MenuScreen({
 
   const renderItem = ({ item }: { item: Product }) => {
     const qty = cart[item.id] ?? 0;
+    // Límite de piezas: existencias disponibles (y máximo 99 por pedido).
+    const limit = maxQtyFor(item);
+    const soldOut = item.stock <= 0;
     return (
-      <View style={[styles.card, !item.available && { opacity: 0.5 }]}>
+      <View style={[styles.card, (!item.available || soldOut) && { opacity: 0.5 }]}>
         <Text style={styles.emoji}>{item.emoji}</Text>
         <View style={{ flex: 1 }}>
           <Text style={styles.name}>{item.name}</Text>
           <Text style={styles.category}>{item.category}</Text>
           <Text style={styles.price}>${item.price.toFixed(2)}</Text>
+          {item.available && !soldOut && item.stock <= 5 ? (
+            <Text style={styles.lowStock}>
+              {item.stock === 1 ? 'Queda 1' : `Quedan ${item.stock}`}
+            </Text>
+          ) : null}
         </View>
-        {item.available ? (
+        {item.available && !soldOut ? (
           <View style={styles.qtyRow}>
             {qty > 0 && (
               <>
@@ -75,7 +83,14 @@ export function MenuScreen({
                 <Text style={styles.qty}>{qty}</Text>
               </>
             )}
-            <Pressable style={styles.qtyBtn} onPress={() => add(item)}>
+            <Pressable
+              style={[styles.qtyBtn, qty >= limit && { opacity: 0.4 }]}
+              onPress={() => add(item)}
+              disabled={qty >= limit}
+              accessibilityLabel={
+                qty >= limit ? `No hay más existencias de ${item.name}` : `Agregar ${item.name}`
+              }
+            >
               <Text style={styles.qtyBtnText}>+</Text>
             </Pressable>
           </View>
@@ -263,6 +278,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FDECEA',
     borderRadius: radius.md,
   },
+  lowStock: { color: colors.danger, fontSize: 12, fontWeight: '700', marginTop: 2 },
   errorText: { color: colors.danger, fontWeight: '600' },
   inactiveMessage: {
     marginHorizontal: spacing.md,
