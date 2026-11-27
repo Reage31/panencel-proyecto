@@ -4,17 +4,14 @@
  * ─────────────────────────────────────────────────────────────────────────
  *
  * Responsabilidad:
- *   Recibir el periodo seleccionado por la pantalla (hoy, semana, mes) y
- *   devolver el resumen de ventas correspondiente. Cuando el proyecto pase
- *   a producción, el repositorio consultará las vistas reales de Supabase
- *   (admin_sales_summary_by_day + admin_top_products) y este controller
- *   no necesitará cambios: solo cambiará el origen de los datos detrás.
+ *   Cargar el resumen del periodo seleccionado y descartar respuestas
+ *   atrasadas cuando el administrador cambia de periodo o vuelve a intentar.
  *
  * Capas que atraviesa:
- *   Pantalla → useSalesController → repositoryventas → (fixture | Supabase)
+ *   Pantalla → useSalesController → repositoryventas → Supabase o mock
  * ─────────────────────────────────────────────────────────────────────────
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Period } from '../models/periodo';
 import {
   SalesPeriodData,
@@ -23,36 +20,61 @@ import {
 import { classifyError } from '../supabase/servererrors';
 
 export function useSalesController(period: Period, enabled: boolean = true) {
-  // Resumen de ventas del periodo actual. null mientras carga la primera vez.
-  const [data, setData] = useState<SalesPeriodData | null>(null);
+  const [result, setResult] = useState<{
+    period: Period;
+    data: SalesPeriodData;
+  } | null>(null);
+  const [completedPeriod, setCompletedPeriod] = useState<Period | null>(null);
+  const [failure, setFailure] = useState<{
+    period: Period;
+    message: string;
+  } | null>(null);
+  const requestId = useRef(0);
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const load = useCallback(async (requestedPeriod: Period, id: number) => {
+    try {
+      const data = await getSalesByPeriod(requestedPeriod);
+      if (id === requestId.current) {
+        setResult({ period: requestedPeriod, data });
+        setFailure(null);
+        setCompletedPeriod(requestedPeriod);
+      }
+    } catch (cause) {
+      if (id === requestId.current) {
+        setResult(null);
+        setFailure({
+          period: requestedPeriod,
+          message: classifyError(cause).message,
+        });
+        setCompletedPeriod(requestedPeriod);
+      }
+    }
+  }, []);
 
-  /**
-   * Carga el resumen del periodo actual.
-   *
-   * `period` está en las dependencias del useCallback, así que cada vez
-   * que la pantalla cambia el periodo (Hoy → Semana → Mes), este callback
-   * se recrea y el useEffect de abajo dispara un refresh automático.
-   */
+  useEffect(() => {
+    if (!enabled) return;
+
+    const currentRequestId = ++requestId.current;
+    void load(period, currentRequestId);
+    return () => {
+      requestId.current += 1;
+    };
+  }, [enabled, load, period]);
+
   const refresh = useCallback(async () => {
     if (!enabled) return;
-    setLoading(true);
-    setError('');
-    try {
-      setData(await getSalesByPeriod(period));
-    } catch (cause) {
-      setError(classifyError(cause).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [period, enabled]);
 
-  // Se ejecuta al montar y cada vez que cambia el periodo o `enabled`.
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    const currentRequestId = ++requestId.current;
+    setResult(null);
+    setFailure(null);
+    setCompletedPeriod(null);
+    await load(period, currentRequestId);
+  }, [enabled, load, period]);
+
+  const data = enabled && result?.period === period ? result.data : null;
+  const error =
+    enabled && failure?.period === period ? failure.message : '';
+  const loading = enabled && completedPeriod !== period;
 
   return { data, loading, error, refresh };
 }

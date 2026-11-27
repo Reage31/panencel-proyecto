@@ -69,6 +69,12 @@ export function SalesSummaryScreen({
         })}
       </View>
 
+      {data?.source === 'mock' ? (
+        <Text style={styles.mockNotice}>
+          Datos de demostración. La base de datos no fue consultada.
+        </Text>
+      ) : null}
+
       {loading ? <Text style={styles.empty}>Cargando ventas…</Text> : null}
 
       {error ? (
@@ -85,7 +91,13 @@ export function SalesSummaryScreen({
             <Text style={styles.heroLabel}>Ventas cobradas · MXN</Text>
             <Text style={styles.heroValue}>{formatMXN(data.collected)}</Text>
             <Text style={styles.heroDelta}>
-              {data.deltaPercent}% más que {data.deltaLabel}
+              {data.deltaPercent === null
+                ? `Sin ventas en ${data.deltaLabel}`
+                : data.deltaPercent === 0
+                  ? `Sin cambio respecto a ${data.deltaLabel}`
+                  : `${Math.abs(data.deltaPercent)}% ${
+                      data.deltaPercent > 0 ? 'más' : 'menos'
+                    } que ${data.deltaLabel}`}
             </Text>
           </View>
 
@@ -116,15 +128,21 @@ export function SalesSummaryScreen({
           {/* Más vendidos */}
           <Text style={styles.sectionTitle}>Productos más vendidos</Text>
           <View style={styles.listCard}>
-            {data.topProducts.map((p) => (
-              <View key={p.id} style={styles.productRow}>
-                <View>
-                  <Text style={styles.productName}>{p.name}</Text>
-                  <Text style={styles.productUnits}>{p.units} unidades</Text>
+            {data.topProducts.length > 0 ? (
+              data.topProducts.map((p) => (
+                <View key={p.id} style={styles.productRow}>
+                  <View>
+                    <Text style={styles.productName}>{p.name}</Text>
+                    <Text style={styles.productUnits}>{p.units} unidades</Text>
+                  </View>
+                  <Text style={styles.productTotal}>{formatMXN(p.total)}</Text>
                 </View>
-                <Text style={styles.productTotal}>{formatMXN(p.total)}</Text>
-              </View>
-            ))}
+              ))
+            ) : (
+              <Text style={styles.productUnits}>
+                No hay productos vendidos en este periodo.
+              </Text>
+            )}
           </View>
 
           <Text style={styles.footnote}>
@@ -160,6 +178,12 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   segmentTextActive: { color: colors.onDark },
+  mockNotice: {
+    marginTop: spacing.md,
+    color: colors.textMuted,
+    fontSize: fontSize.xs,
+    textAlign: 'center',
+  },
 
   hero: {
     marginTop: spacing.lg,
