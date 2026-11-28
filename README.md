@@ -8,6 +8,7 @@ Todos los comandos se ejecutan en la terminal de VS Code, dentro de la carpeta `
 
 ```
 npm install                 # instala las dependencias (incluye expo-notifications)
+npx expo install expo-image-picker base64-arraybuffer
 npx tsc --noEmit            # revisa que no haya errores en el código (ejecútalo antes de iniciar)
 npx expo start              # inicia el proyecto
 npx expo start --android    # inicia en el emulador de Android Studio
