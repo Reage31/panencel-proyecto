@@ -12,6 +12,7 @@
 --   - Seguridad: RLS, políticas y permisos de las tablas.
 --   - Vistas del resumen de ventas.
 --   - Tiempo real (Realtime) para la tabla de productos.
+--   - Imágenes de productos: bucket "productos" de Storage y sus permisos.
 --   - Datos mínimos: el usuario administrador de prueba.
 --
 -- Se puede ejecutar sobre una base vacía o sobre la base que ya existe:
@@ -60,6 +61,7 @@ create table if not exists public.products (
   emoji        text not null default '',
   is_available boolean not null default true,
   stock        integer not null default 0,
+  image_path   text,          -- ruta de la foto en Storage (bucket "productos")
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now()
 );
@@ -134,6 +136,7 @@ create table if not exists public.stock_movements (
 alter table public.profiles add column if not exists username text;
 
 alter table public.products add column if not exists stock integer not null default 0;
+alter table public.products add column if not exists image_path text;
 
 alter table public.orders
   add column if not exists idempotency_key   text,
@@ -428,10 +431,44 @@ begin
 end;
 $$;
 
+-- ---------------------------------------------------------------------------
+-- 10. IMÁGENES DE PRODUCTOS (Supabase Storage)
+--     Bucket "productos": lectura pública (las fotos se ven en el menú sin
+--     iniciar sesión), máximo 2 MB por archivo y solo JPG, PNG o WebP.
+--     Solo el administrador puede subir, reemplazar o borrar fotos.
+-- ---------------------------------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('productos', 'productos', true, 2097152, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do update
+  set public             = excluded.public,
+      file_size_limit    = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists productos_imagenes_admin_select on storage.objects;
+create policy productos_imagenes_admin_select
+on storage.objects for select to authenticated
+using (bucket_id = 'productos' and public.is_admin());
+
+drop policy if exists productos_imagenes_admin_insert on storage.objects;
+create policy productos_imagenes_admin_insert
+on storage.objects for insert to authenticated
+with check (bucket_id = 'productos' and public.is_admin());
+
+drop policy if exists productos_imagenes_admin_update on storage.objects;
+create policy productos_imagenes_admin_update
+on storage.objects for update to authenticated
+using (bucket_id = 'productos' and public.is_admin())
+with check (bucket_id = 'productos' and public.is_admin());
+
+drop policy if exists productos_imagenes_admin_delete on storage.objects;
+create policy productos_imagenes_admin_delete
+on storage.objects for delete to authenticated
+using (bucket_id = 'productos' and public.is_admin());
+
 commit;
 
 -- ---------------------------------------------------------------------------
--- 10. DATOS MÍNIMOS: usuario administrador de prueba
+-- 11. DATOS MÍNIMOS: usuario administrador de prueba
 --    Email: l21212354@tectijuana.edu.mx  ·  Contraseña: admin123
 --    Si ya existe, no se vuelve a crear (así no se pierden sus pedidos):
 --    solo se asegura que tenga rol de administrador.

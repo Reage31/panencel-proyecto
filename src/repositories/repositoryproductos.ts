@@ -29,9 +29,23 @@
  *     equivalente a borrar una).
  * ─────────────────────────────────────────────────────────────────────────
  */
-import { Product } from '../models/producto';
+import { PickedImage, Product } from '../models/producto';
 import { requireSupabase } from '../supabase/client';
-import { withRetry } from '../supabase/async';
+import { decode } from 'base64-arraybuffer';
+import { generateUUID, withRetry } from '../supabase/async';
+
+// Bucket de Supabase Storage donde viven las fotos de productos.
+const IMAGE_BUCKET = 'productos';
+
+/** Convierte la ruta guardada en la base en la dirección pública de la foto. */
+export function productImageUrl(path: string | null): string | null {
+  if (!path) return null;
+  try {
+    return requireSupabase().storage.from(IMAGE_BUCKET).getPublicUrl(path).data.publicUrl;
+  } catch {
+    return null;
+  }
+}
 
 export interface ProductInput {
   name: string;
@@ -72,7 +86,7 @@ export async function listProducts(): Promise<Product[]> {
       const [productsResult, categoriesResult, linksResult] = await Promise.all([
         client
           .from('products')
-          .select('id, name, description, price, emoji, is_available, stock')
+          .select('id, name, description, price, emoji, is_available, stock, image_path')
           .order('name'),
         client.from('categories').select('id, name'),
         client.from('category_products').select('category_id, product_id'),
@@ -107,6 +121,8 @@ export async function listProducts(): Promise<Product[]> {
           available: product.is_available,
           catalogIds,
           stock: product.stock ?? 0,
+          imagePath: product.image_path ?? null,
+          imageUrl: productImageUrl(product.image_path ?? null),
         };
       });
     },
@@ -231,6 +247,7 @@ export interface ProductLiveChange {
   name: string;
   description: string;
   emoji: string;
+  imagePath: string | null;
 }
 
 /**
@@ -265,6 +282,7 @@ export function subscribeToProducts(handlers: {
             name: String(row.name ?? ''),
             description: String(row.description ?? ''),
             emoji: String(row.emoji ?? ''),
+            imagePath: (row.image_path as string | null) ?? null,
           });
         } else {
           handlers.onListChanged();
@@ -281,4 +299,55 @@ export function subscribeToProducts(handlers: {
   return () => {
     void client.removeChannel(channel);
   };
+}
+
+/**
+ * Sube la foto de un producto a Storage y devuelve su ruta. En React Native
+ * Supabase necesita el archivo como ArrayBuffer, por eso se convierte desde
+ * base64. La ruta es única ("<id>/<uuid>.jpg") y se sube con upsert, así que
+ * un reintento por corte de red sobrescribe el mismo archivo sin duplicar.
+ */
+export async function uploadProductImage(productId: string, image: PickedImage): Promise<string> {
+  const extension = image.mimeType === 'image/png' ? 'png' : image.mimeType === 'image/webp' ? 'webp' : 'jpg';
+  const path = `${productId}/${generateUUID()}.${extension}`;
+  const body = decode(image.base64);
+  return withRetry(
+    async () => {
+      const { error } = await requireSupabase()
+        .storage.from(IMAGE_BUCKET)
+        .upload(path, body, { contentType: image.mimeType, upsert: true });
+      if (error) throw error;
+      return path;
+    },
+    { label: 'subir foto', timeoutMs: 30000 },
+  );
+}
+
+/**
+ * Registra en la base la foto del producto (o la quita con null) y
+ * devuelve la ruta de la foto anterior, para borrar ese archivo.
+ */
+export async function setProductImage(productId: string, path: string | null): Promise<string | null> {
+  return withRetry(
+    async () => {
+      const { data, error } = await requireSupabase().rpc('admin_set_product_image', {
+        p_product_id: productId,
+        p_image_path: path,
+      });
+      if (error) throw error;
+      const result = (data ?? {}) as { previous_path?: string | null };
+      return result.previous_path ?? null;
+    },
+    { label: 'guardar foto' },
+  );
+}
+
+/** Borra un archivo de foto de Storage. Si falla, no detiene nada. */
+export async function deleteProductImage(path: string | null): Promise<void> {
+  if (!path) return;
+  try {
+    await requireSupabase().storage.from(IMAGE_BUCKET).remove([path]);
+  } catch {
+    // Un archivo viejo que no se pudo borrar no afecta al usuario.
+  }
 }

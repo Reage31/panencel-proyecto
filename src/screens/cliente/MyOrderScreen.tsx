@@ -29,6 +29,8 @@ interface Props {
   onCancel: (code: string) => Promise<boolean>;
   /** true si el usuario no dio permiso de notificaciones. */
   notificationsBlocked?: boolean;
+  /** Si no hubo internet: hora en que se guardaron los pedidos que se muestran. */
+  cachedAt?: string | null;
 }
 
 const fulfillmentLabels: Record<Order['fulfillmentStatus'], string> = {
@@ -73,6 +75,7 @@ export function MyOrderScreen({
   onExtend,
   onCancel,
   notificationsBlocked = false,
+  cachedAt = null,
 }: Props) {
   const [qrVisibleFor, setQrVisibleFor] = useState<Order | null>(null);
   const [busyCode, setBusyCode] = useState<string | null>(null);
@@ -194,8 +197,18 @@ export function MyOrderScreen({
           </View>
         ) : null}
 
-        {loading ? <Text style={styles.empty}>Cargando pedidos…</Text> : null}
-        {error ? (
+        {/* Sin internet: se muestran los pedidos guardados en el teléfono. */}
+        {cachedAt ? (
+          <View style={styles.offlineBox}>
+            <Text style={styles.offlineTitle}>Sin conexión</Text>
+            <Text style={styles.offlineText}>
+              {`Mostramos tus pedidos guardados en el teléfono (actualizados a las ${formatTime(cachedAt)}). Tu código QR funciona igual en la panadería. Desliza hacia abajo para actualizar cuando vuelva la señal.`}
+            </Text>
+          </View>
+        ) : null}
+
+        {loading && !cachedAt ? <Text style={styles.empty}>Cargando pedidos…</Text> : null}
+        {error && !cachedAt ? (
           <View style={styles.errorBox}>
             <Text style={styles.error}>{error}</Text>
           </View>
@@ -377,6 +390,9 @@ const styles = StyleSheet.create({
   meta: { color: colors.textMuted, fontSize: 13 },
   cardAction: { marginTop: spacing.sm },
   note: { color: colors.textMuted, fontSize: 13, lineHeight: 19 },
+  offlineBox: { backgroundColor: '#FFF4E5', borderRadius: radius.md, padding: spacing.md, gap: 4 },
+  offlineTitle: { color: colors.text, fontWeight: '900' },
+  offlineText: { color: colors.text, fontSize: 13, lineHeight: 19 },
   decisionBox: {
     backgroundColor: '#FDECEA',
     borderRadius: radius.md,

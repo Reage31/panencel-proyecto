@@ -26,11 +26,13 @@ import {
 
 interface Props {
   onGoLogin: () => void;
+  /** Mensaje opcional arriba del formulario (por ejemplo, al venir de modo invitado). */
+  notice?: string | null;
 }
 
 type RegisterField = 'name' | 'email' | 'username' | 'password' | 'confirm';
 
-export function RegisterScreen({ onGoLogin }: Props) {
+export function RegisterScreen({ onGoLogin, notice = null }: Props) {
   const { register } = useAuth();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -101,6 +103,7 @@ export function RegisterScreen({ onGoLogin }: Props) {
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>Crear cuenta</Text>
         <Text style={styles.subtitle}>Regístrate para guardar tus pedidos</Text>
+        {notice ? <Text style={styles.notice}>{notice}</Text> : null}
 
         <AppInput
           label="Nombre completo"
@@ -178,6 +181,15 @@ const styles = StyleSheet.create({
   title: { fontSize: 28, fontWeight: '800', color: colors.primary, textAlign: 'center' },
   subtitle: { color: colors.muted, textAlign: 'center', marginBottom: spacing.lg },
   error: { color: colors.danger, marginBottom: spacing.sm },
+  notice: {
+    backgroundColor: colors.cream,
+    color: colors.text,
+    borderRadius: 12,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+    textAlign: 'center',
+    fontWeight: '600',
+  },
   success: { color: '#1B5E20', marginBottom: spacing.sm },
   helper: {
     color: colors.muted,

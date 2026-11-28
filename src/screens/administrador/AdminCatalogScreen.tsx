@@ -2,12 +2,13 @@ import React, { useMemo, useState } from 'react';
 import {
   FlatList,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { AppButton } from '../../components/AppButton';
+import { ProductImage } from '../../components/ProductImage';
+import { MenuFilters, productMatchesSearch } from '../../components/MenuFilters';
 import { Catalog } from '../../models/catalogo';
 import { Product } from '../../models/producto';
 import { colors, radius, spacing } from '../../theme';
@@ -30,6 +31,16 @@ export function AdminCatalogScreen({
   onOpenProfile,
 }: Props) {
   const [catalogId, setCatalogId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+
+  // Cuántos productos tiene cada categoría (se muestra en la lista de filtros).
+  const counts = useMemo(() => {
+    const result: Record<string, number> = {};
+    for (const product of products) {
+      for (const id of product.catalogIds ?? []) result[id] = (result[id] ?? 0) + 1;
+    }
+    return result;
+  }, [products]);
 
   const activeCatalogIds = useMemo(
     () => new Set(catalogs.filter((c) => c.status === 'active').map((c) => c.id)),
@@ -47,13 +58,15 @@ export function AdminCatalogScreen({
           );
         }
         return productCatalogIds.some((id) => activeCatalogIds.has(id));
-      }),
-    [activeCatalogIds, catalogId, products],
+      })
+      // Además de la categoría, filtra por lo escrito en la búsqueda.
+      .filter((product) => productMatchesSearch(product, query)),
+    [activeCatalogIds, catalogId, products, query],
   );
 
   const renderItem = ({ item }: { item: Product }) => (
     <View style={[styles.card, !item.available && styles.cardUnavailable]}>
-      <Text style={styles.emoji}>{item.emoji || '🍞'}</Text>
+      <ProductImage imageUrl={item.imageUrl} emoji={item.emoji} size={56} />
       <View style={{ flex: 1 }}>
         <View style={styles.nameRow}>
           <Text style={styles.name}>{item.name}</Text>
@@ -112,45 +125,15 @@ export function AdminCatalogScreen({
         </Text>
       </View>
 
-      <View>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chips}
-        >
-          <Pressable
-            key="all-catalogs"
-            onPress={() => setCatalogId(null)}
-            style={[styles.chip, catalogId === null && styles.chipActive]}
-          >
-            <Text
-              style={[styles.chipText, catalogId === null && { color: '#FFF' }]}
-            >
-              Todos
-            </Text>
-          </Pressable>
-          {catalogs.map((catalog) => {
-            const selected = catalogId === catalog.id;
-            return (
-              <Pressable
-                key={catalog.id}
-                onPress={() => setCatalogId(catalog.id)}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                style={[
-                  styles.chip,
-                  selected && styles.chipActive,
-                  catalog.status === 'inactive' && styles.inactiveChip,
-                ]}
-              >
-                <Text style={[styles.chipText, selected && { color: '#FFF' }]}>
-                  {catalog.name} · {catalog.status === 'active' ? 'Activo' : 'Inactivo'}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      </View>
+      <MenuFilters
+        query={query}
+        onQueryChange={setQuery}
+        catalogs={catalogs}
+        selectedCatalogId={catalogId}
+        onSelectCatalog={setCatalogId}
+        counts={counts}
+        showStatus
+      />
 
       {error ? (
         <View style={styles.message}>
@@ -176,9 +159,11 @@ export function AdminCatalogScreen({
         ListEmptyComponent={
           !loading && catalogs.length > 0 && !error ? (
             <Text style={styles.empty}>
-              {catalogId && !activeCatalogIds.has(catalogId)
-                ? 'No hay productos en este catálogo.'
-                : 'No hay productos en los catálogos activos.'}
+              {query.trim()
+                ? `No encontramos productos que coincidan con “${query.trim()}”.`
+                : catalogId && !activeCatalogIds.has(catalogId)
+                  ? 'No hay productos en este catálogo.'
+                  : 'No hay productos en los catálogos activos.'}
             </Text>
           ) : undefined
         }
@@ -215,18 +200,6 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
   },
   bannerText: { color: colors.textMuted, fontSize: 12, lineHeight: 18 },
-  chips: { padding: spacing.md, gap: spacing.sm },
-  chip: {
-    paddingVertical: 8,
-    paddingHorizontal: 16,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    backgroundColor: colors.card,
-  },
-  chipActive: { backgroundColor: colors.primary },
-  inactiveChip: { borderColor: colors.danger },
-  chipText: { color: colors.primary, fontWeight: '600' },
   card: {
     flexDirection: 'row',
     alignItems: 'center',

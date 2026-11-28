@@ -14,12 +14,16 @@
  *   Pantalla → useProductsController → repositoryproductos → Supabase
  * ─────────────────────────────────────────────────────────────────────────
  */
-import { useCallback, useEffect, useState } from 'react';
-import { Product } from '../models/producto';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { PickedImage, Product } from '../models/producto';
 import {
   ProductInput,
   adjustStock as adjustStockRequest,
   deleteProduct,
+  deleteProductImage,
+  productImageUrl,
+  setProductImage,
+  uploadProductImage,
   listProducts,
   saveProduct,
   subscribeToProducts,
@@ -37,6 +41,13 @@ export function useProductsController(enabled: boolean = true) {
 
   // Mensaje de error ya clasificado.
   const [error, setError] = useState('');
+
+  // Copia de la lista para leerla dentro de callbacks (por ejemplo, la foto
+  // de un producto que se va a borrar).
+  const productsRef = useRef<Product[]>([]);
+  useEffect(() => {
+    productsRef.current = products;
+  }, [products]);
 
   /**
    * Carga todos los productos desde el repositorio.
@@ -86,6 +97,8 @@ export function useProductsController(enabled: boolean = true) {
                     name: change.name,
                     description: change.description,
                     emoji: change.emoji,
+                    imagePath: change.imagePath,
+                    imageUrl: productImageUrl(change.imagePath),
                   }
                 : product,
             ),
@@ -107,25 +120,51 @@ export function useProductsController(enabled: boolean = true) {
    * guardado se refresca la lista para reflejar el estado real del
    * servidor (id asignado al crear, categorías actualizadas, etc).
    */
+  // Devuelve el id del producto guardado (sirve para ponerle foto al crearlo).
   const save = useCallback(
-    async (input: ProductInput, id?: string) => {
+    async (input: ProductInput, id?: string): Promise<string> => {
+      let savedId: string;
       try {
-        await saveProduct(input, id);
+        savedId = await saveProduct(input, id);
       } catch (cause) {
-        // Al crear se hace un solo intento. Si falló por red, la producto
+        // Al crear se hace un solo intento. Si falló por red, el producto
         // pudo haberse guardado de todos modos: se recarga la lista y, si ya
-        // aparece con ese nombre, se toma como guardada (evita duplicados).
+        // aparece con ese nombre, se toma como guardado (evita duplicados).
         if (!id && isNetworkError(cause)) {
           const latest = await refresh();
           const key = normalizeForCompare(input.name);
-          if (latest?.some((item) => normalizeForCompare(item.name) === key)) return;
+          const found = latest?.find((item) => normalizeForCompare(item.name) === key);
+          if (found) return found.id;
         }
         throw cause;
       }
       await refresh();
+      return savedId;
     },
     [refresh],
   );
+
+  /**
+   * Pone, cambia o quita (image = null) la foto de un producto: sube el
+   * archivo a Storage, registra la ruta en la base y borra la foto anterior.
+   * Si falla el registro, borra el archivo recién subido para no dejar basura.
+   */
+  const changeImage = useCallback(async (productId: string, image: PickedImage | null) => {
+    const path = image ? await uploadProductImage(productId, image) : null;
+    let previous: string | null;
+    try {
+      previous = await setProductImage(productId, path);
+    } catch (cause) {
+      if (path) void deleteProductImage(path);
+      throw cause;
+    }
+    if (previous && previous !== path) void deleteProductImage(previous);
+    setProducts((current) =>
+      current.map((product) =>
+        product.id === productId ? { ...product, imagePath: path, imageUrl: productImageUrl(path) } : product,
+      ),
+    );
+  }, []);
 
   /**
    * Elimina un producto por su id.
@@ -137,7 +176,10 @@ export function useProductsController(enabled: boolean = true) {
    */
   const remove = useCallback(
     async (id: string) => {
+      const imagePath = productsRef.current.find((product) => product.id === id)?.imagePath ?? null;
       await deleteProduct(id);
+      // La foto ya no la usa nadie: se borra de Storage.
+      void deleteProductImage(imagePath);
       await refresh();
     },
     [refresh],
@@ -156,5 +198,5 @@ export function useProductsController(enabled: boolean = true) {
     return stock;
   }, []);
 
-  return { products, loading, error, refresh, save, remove, adjustStock };
+  return { products, loading, error, refresh, save, remove, adjustStock, changeImage };
 }

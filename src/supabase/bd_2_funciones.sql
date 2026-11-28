@@ -823,6 +823,51 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------------
+-- CATÁLOGO · Poner, cambiar o quitar la foto de un producto (admin).
+--   La app sube primero el archivo a Storage y luego registra su ruta aquí.
+--   Devuelve la ruta anterior para que la app borre el archivo viejo.
+--   p_image_path = null quita la foto.
+-- ---------------------------------------------------------------------------
+create or replace function public.admin_set_product_image(
+  p_product_id uuid,
+  p_image_path text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_old text;
+  v_path text := nullif(trim(coalesce(p_image_path, '')), '');
+begin
+  if auth.uid() is null or not public.is_admin() then
+    raise exception 'Solo un administrador puede cambiar fotos de productos.'
+      using errcode = '42501';
+  end if;
+
+  -- La foto de un producto debe estar en su propia carpeta: "<id>/archivo".
+  if v_path is not null and v_path not like p_product_id::text || '/%' then
+    raise exception 'La ruta de la imagen no corresponde a este producto.'
+      using errcode = '22023';
+  end if;
+
+  select image_path into v_old
+  from public.products
+  where id = p_product_id
+  for update;
+
+  if not found then
+    raise exception 'El producto no existe.' using errcode = 'P0002';
+  end if;
+
+  update public.products set image_path = v_path where id = p_product_id;
+
+  return jsonb_build_object('image_path', v_path, 'previous_path', v_old);
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- CUENTAS · Obtener el correo a partir del correo o del nombre de usuario (login).
 -- ---------------------------------------------------------------------------
 create or replace function public.resolve_login_email(p_identifier text)
@@ -939,6 +984,9 @@ grant execute on function public.admin_save_product(uuid, text, text, text, nume
 
 revoke all on function public.admin_adjust_stock(uuid, integer, uuid)        from public, anon;
 grant execute on function public.admin_adjust_stock(uuid, integer, uuid)     to authenticated;
+
+revoke all on function public.admin_set_product_image(uuid, text)           from public, anon;
+grant execute on function public.admin_set_product_image(uuid, text)        to authenticated;
 
 revoke all on function public.resolve_login_email(text)                      from public;
 grant execute on function public.resolve_login_email(text)                   to anon, authenticated;

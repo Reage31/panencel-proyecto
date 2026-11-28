@@ -22,6 +22,7 @@ import { useSalesController } from './src/controllers/controllerventas';
 import { Period } from './src/models/periodo';
 import { CatalogInput } from './src/repositories/repositorycatalogos';
 import { ProductInput } from './src/repositories/repositoryproductos';
+import { ImageChange } from './src/models/producto';
 import { AdminNav } from './src/components/AdminNav';
 import { CheckoutScreen } from './src/screens/cliente/CheckoutScreen';
 import { AdminMenuScreen } from './src/screens/administrador/AdminMenuScreen';
@@ -121,6 +122,7 @@ function AppContent() {
     save: saveProduct,
     remove: removeProduct,
     adjustStock,
+    changeImage,
   } = useProductsController(dataEnabled);
 
     const {
@@ -135,7 +137,18 @@ function AppContent() {
     cancel: cancelOrder,
     settings: orderSettings,
     resetPendingCheckout,
-  } = useOrdersController(dataEnabled);
+    cachedAt: ordersCachedAt,
+    forgetCachedOrders,
+  } = useOrdersController(
+    dataEnabled,
+    // Solo los clientes guardan sus pedidos en el teléfono (para ver el QR sin internet).
+    user?.role === 'cliente' ? user.id : null,
+  );
+
+  // Invitado que quiso pedir: mensaje para la pantalla de registro y bandera
+  // para regresarlo a su carrito cuando tenga cuenta.
+  const [registerNotice, setRegisterNotice] = useState<string | null>(null);
+  const [resumeCart, setResumeCart] = useState(false);
 
   const [creatingOrder, setCreatingOrder] = useState(false);
   const catalogLoading = catalogsLoading || productsLoading;
@@ -161,9 +174,10 @@ function AppContent() {
   );
 
   const handleSaveProduct = useCallback(
-    async (data: ProductInput, id?: string) => {
-      await saveProduct(data, id);
+    async (data: ProductInput, id?: string): Promise<string> => {
+      const savedId = await saveProduct(data, id);
       await refreshCatalogs();
+      return savedId;
     },
     [saveProduct, refreshCatalogs],
   );
@@ -205,6 +219,8 @@ function AppContent() {
 
   const handleLogout = async () => {
     try {
+      // Los pedidos guardados en el teléfono son de este usuario: se borran.
+      await forgetCachedOrders();
       await logout();
       clear();
       setScreen('login');
@@ -246,9 +262,23 @@ function AppContent() {
   // pantalla de inicio. Aquí se lleva a la pantalla de inicio real.
   useEffect(() => {
     if (!authLoading && user && (screen === 'login' || screen === 'register')) {
-      setScreen(isAdmin ? 'admin-menu' : 'menu');
+      // Si venía de modo invitado con productos, vuelve directo a su carrito.
+      setScreen(isAdmin ? 'admin-menu' : resumeCart && count > 0 ? 'cart' : 'menu');
+      setResumeCart(false);
+      setRegisterNotice(null);
     }
-  }, [authLoading, user, isAdmin, screen]);
+  }, [authLoading, user, isAdmin, screen, resumeCart, count]);
+
+  // ── Invitado que quiere pedir ─────────────────────────────────────────
+  // Los invitados no pueden hacer pedidos: en lugar de un error, se le lleva
+  // a "Crear cuenta". El carrito se conserva (no se borra al salir del modo
+  // invitado) y, al tener cuenta, regresa a él.
+  const sendGuestToRegister = useCallback(async () => {
+    await logout();
+    setRegisterNotice('Crea tu cuenta para terminar tu pedido. Tu carrito se guardó.');
+    setResumeCart(true);
+    setScreen('register');
+  }, [logout]);
 
   // ── Back físico (Android) ── se queda aquí por decisión de diseño ─────
   useEffect(() => {
@@ -393,6 +423,11 @@ function AppContent() {
   // ── Checkout ──────────────────────────────────────────────────────────
   const handleConfirmOrder = async (method: PaymentMethod) => {
     if (creatingOrder) return;
+    // Por si un invitado llegó hasta aquí: a "Crear cuenta" en lugar del error.
+    if (user?.role === 'invitado') {
+      void sendGuestToRegister();
+      return;
+    }
     setCreatingOrder(true);
     try {
       const newOrder = await checkout(method, { lines, total, count });
@@ -438,7 +473,13 @@ function AppContent() {
   } else if (!user) {
     content =
       screen === 'register' ? (
-        <RegisterScreen onGoLogin={() => setScreen('login')} />
+        <RegisterScreen
+          notice={registerNotice}
+          onGoLogin={() => {
+            setRegisterNotice(null);
+            setScreen('login');
+          }}
+        />
       ) : (
         <LoginScreen onGoRegister={() => setScreen('register')} />
       );
@@ -490,13 +531,26 @@ function AppContent() {
         existingNames={products
           .filter((p) => p.id !== editingProduct?.id)
           .map((p) => p.name)}
-        onSave={async (values: ProductInput) => {
+        onSave={async (values: ProductInput, image: ImageChange) => {
+          let savedId: string;
           try {
-            await handleSaveProduct(values, editingProduct?.id);
-            setScreen('products');
+            savedId = await handleSaveProduct(values, editingProduct?.id);
           } catch (cause) {
             Alert.alert('No se pudo guardar el producto', classifyError(cause).message);
+            return;
           }
+          // La foto va después de guardar, porque un producto nuevo necesita su id.
+          if (image.kind !== 'keep') {
+            try {
+              await changeImage(savedId, image.kind === 'new' ? image.image : null);
+            } catch (cause) {
+              Alert.alert(
+                'El producto se guardó, pero la foto no',
+                `${classifyError(cause).message}\n\nPuedes intentar de nuevo editando el producto.`,
+              );
+            }
+          }
+          setScreen('products');
         }}
         onAdjustStock={async (productId, delta) => {
           try {
@@ -596,7 +650,9 @@ function AppContent() {
     content = (
       <CartScreen
         onBack={() => setScreen('menu')}
-        onContinue={() => setScreen('checkout')}
+        onContinue={() =>
+          user?.role === 'invitado' ? void sendGuestToRegister() : setScreen('checkout')
+        }
       />
     );
   } else if (screen === 'checkout') {
@@ -632,6 +688,7 @@ function AppContent() {
         onExtend={handleExtendOrder}
         onCancel={handleCancelOrder}
         notificationsBlocked={notificationPermission === 'denied'}
+        cachedAt={ordersCachedAt}
       />
     );
   } else if (screen === 'profile-edit') {

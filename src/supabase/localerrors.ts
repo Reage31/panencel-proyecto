@@ -248,3 +248,45 @@ export function parseStockAmount(
   }
   return { amount, error: '' };
 }
+
+/**
+ * Cantidad de un producto escrita a mano en el carrito: número entero de 0
+ * a `max` (las existencias, o 99 como máximo). 0 significa quitarlo.
+ */
+export function parseCartQuantity(value: string, max: number): { qty: number | null; error: string } {
+  const text = value.trim();
+  if (!text) return { qty: null, error: 'Escribe cuántas piezas quieres.' };
+  if (!/^\d+$/.test(text)) return { qty: null, error: 'Escribe un número entero, sin decimales ni signos.' };
+  const qty = Number(text);
+  if (qty > max) {
+    return {
+      qty: null,
+      error: max >= 99 ? 'El máximo por pedido es 99 piezas.' : `Solo hay ${max} en existencia.`,
+    };
+  }
+  return { qty, error: '' };
+}
+
+/** Tamaño máximo de una foto de producto (igual que el límite del bucket). */
+export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Revisa la foto elegida: que sea JPG, PNG o WebP y que no pase de 2 MB.
+ * El tamaño se calcula del base64 si el teléfono no lo informa.
+ */
+export function validateProductImage(image: {
+  base64?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}): string {
+  if (!image.base64) return 'No se pudo leer la foto. Intenta con otra.';
+  const type = image.mimeType ?? 'image/jpeg';
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) {
+    return 'Ese tipo de imagen no se permite. Usa una foto JPG, PNG o WebP.';
+  }
+  const bytes = image.fileSize ?? Math.floor((image.base64.length * 3) / 4);
+  if (bytes > MAX_IMAGE_BYTES) {
+    return `La foto pesa ${(bytes / 1024 / 1024).toFixed(1)} MB y el máximo es 2 MB. Recórtala o elige otra.`;
+  }
+  return '';
+}

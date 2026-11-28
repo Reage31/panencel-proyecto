@@ -2,6 +2,7 @@ import React from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { PrimaryButton } from '../../components/PrimaryButton';
 import { ScreenContainer } from '../../components/ScreenContainer';
+import { ProductImage } from '../../components/ProductImage';
 import { colors, fontSize, radius, spacing } from '../../theme';
 import { Product } from '../../models/producto';
 
@@ -54,7 +55,7 @@ export function ProductsScreen({
       {products.map((product) => (
         <View key={product.id} style={styles.card}>
           <View style={styles.row}>
-            <Text style={styles.emoji}>{product.emoji || '🍞'}</Text>
+            <ProductImage imageUrl={product.imageUrl} emoji={product.emoji} size={48} />
             <View style={styles.info}>
               <View style={styles.titleRow}>
                 <Text style={styles.name}>{product.name}</Text>

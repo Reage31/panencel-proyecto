@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../../components/AppButton';
 import { CardPaymentModal } from '../../components/CardPaymentModal';
 import { useCart } from '../../context/CartContext';
+import { CartAdjustmentNotice } from '../../components/CartAdjustmentNotice';
 import { PaymentMethod } from '../../models/pedido';
 import { colors, radius, spacing } from '../../theme';
 
@@ -20,7 +21,7 @@ const METHODS: { id: PaymentMethod; title: string; hint: string; icon: string }[
 const money = (n: number) => `$${n.toFixed(2)}`;
 
 export function CheckoutScreen({ onBack, onConfirm, loading = false }: Props) {
-  const { lines, total, count } = useCart();
+  const { lines, total, count, adjustments, dismissAdjustments } = useCart();
   const [method, setMethod] = useState<PaymentMethod>('efectivo');
   const [cardOpen, setCardOpen] = useState(false);
 
@@ -35,6 +36,9 @@ export function CheckoutScreen({ onBack, onConfirm, loading = false }: Props) {
         <Text style={styles.brand}>PANADERÍA</Text>
         <Text style={styles.title}>Tu pedido</Text>
         <Text style={styles.subtitle}>Un último vistazo antes de pasar a caja.</Text>
+
+        {/* Si otro cliente apartó piezas, aquí se explica por qué cambió el total. */}
+        <CartAdjustmentNotice adjustments={adjustments} onDismiss={dismissAdjustments} />
 
         <View style={styles.summary}>
           <Text style={styles.count}>
@@ -80,7 +84,7 @@ export function CheckoutScreen({ onBack, onConfirm, loading = false }: Props) {
             variant="dark"
             title={loading ? 'Creando pedido…' : 'Generar código de pago'}
             onPress={handleGenerate}
-            disabled={loading}
+            disabled={loading || count === 0}
           />
           <AppButton
             variant="link"

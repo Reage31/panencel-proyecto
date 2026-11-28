@@ -4,7 +4,9 @@ import { PrimaryButton } from '../../components/PrimaryButton';
 import { ScreenContainer } from '../../components/ScreenContainer';
 import { colors, fontSize, radius, spacing } from '../../theme';
 import { Catalog } from '../../models/catalogo';
-import { Product } from '../../models/producto';
+import { ImageChange, Product } from '../../models/producto';
+import * as ImagePicker from 'expo-image-picker';
+import { ProductImage } from '../../components/ProductImage';
 import { ProductInput } from '../../repositories/repositoryproductos';
 import { FieldError } from '../../components/AppInput';
 import {
@@ -14,6 +16,7 @@ import {
   parseInitialStock,
   parsePrice,
   parseStockAmount,
+  validateProductImage,
   validateDescription,
   validateEmoji,
   validateItemName,
@@ -26,7 +29,8 @@ interface Props {
   catalogs: Catalog[];
   /** Nombres de los otros productos, para avisar si se repite el nombre. */
   existingNames: string[];
-  onSave: (values: ProductInput) => Promise<void>;
+  /** Guarda el producto y, si cambió, su foto. */
+  onSave: (values: ProductInput, image: ImageChange) => Promise<void>;
   /** Suma (positivo) o resta (negativo) existencias. Devuelve las nuevas o null si falló. */
   onAdjustStock: (productId: string, delta: number) => Promise<number | null>;
   onCancel: () => void;
@@ -49,6 +53,59 @@ export function ProductFormScreen({
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<FieldErrors<ProductField>>({});
   const [initialStockText, setInitialStockText] = useState('');
+  // Cambio de foto pendiente: se aplica al pulsar Guardar.
+  const [imageChange, setImageChange] = useState<ImageChange>({ kind: 'keep' });
+  const [imageError, setImageError] = useState('');
+
+  // Foto que se ve en la vista previa según el cambio pendiente.
+  const previewUrl =
+    imageChange.kind === 'new'
+      ? imageChange.previewUri
+      : imageChange.kind === 'remove'
+        ? null
+        : product?.imageUrl ?? null;
+
+  /**
+   * Abre la galería o la cámara, recorta la foto en cuadrado y la reduce de
+   * calidad para que pese poco. Revisa tipo y tamaño antes de aceptarla.
+   */
+  const pickImage = async (source: 'galeria' | 'camara') => {
+    setImageError('');
+    try {
+      if (source === 'camara') {
+        const permission = await ImagePicker.requestCameraPermissionsAsync();
+        if (!permission.granted) {
+          setImageError('Necesitamos permiso de cámara para tomar la foto.');
+          return;
+        }
+      }
+      const options: ImagePicker.ImagePickerOptions = {
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.5,
+        base64: true,
+      };
+      const result =
+        source === 'camara'
+          ? await ImagePicker.launchCameraAsync(options)
+          : await ImagePicker.launchImageLibraryAsync(options);
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      const problem = validateProductImage(asset);
+      if (problem) {
+        setImageError(problem);
+        return;
+      }
+      setImageChange({
+        kind: 'new',
+        image: { base64: asset.base64 as string, mimeType: asset.mimeType ?? 'image/jpeg' },
+        previewUri: asset.uri,
+      });
+    } catch {
+      setImageError('No se pudo abrir la galería o la cámara. Inténtalo de nuevo.');
+    }
+  };
   const [stockAmount, setStockAmount] = useState('');
   const [stockError, setStockError] = useState('');
   const [adjusting, setAdjusting] = useState(false);
@@ -110,7 +167,7 @@ export function ProductFormScreen({
         available,
         catalogIds,
         initialStock: product ? undefined : initialStock,
-      });
+      }, imageChange);
     } finally {
       setSaving(false);
     }
@@ -133,7 +190,46 @@ export function ProductFormScreen({
         <FieldError message={errors.name} />
       </Field>
 
-      <Field label="Emoji / imagen">
+      <Field label="Foto">
+        <View style={styles.photoRow}>
+          <ProductImage imageUrl={previewUrl} emoji={emoji} size={96} />
+          <View style={styles.photoActions}>
+            <Pressable
+              onPress={() => void pickImage('galeria')}
+              accessibilityRole="button"
+              style={styles.photoButton}
+            >
+              <Text style={styles.photoButtonText}>🖼  Galería</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void pickImage('camara')}
+              accessibilityRole="button"
+              style={styles.photoButton}
+            >
+              <Text style={styles.photoButtonText}>📷  Cámara</Text>
+            </Pressable>
+            {previewUrl ? (
+              <Pressable
+                onPress={() => {
+                  setImageError('');
+                  setImageChange(product?.imagePath ? { kind: 'remove' } : { kind: 'keep' });
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={styles.photoRemove}>Quitar foto</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+        <FieldError message={imageError} />
+        <Text style={styles.helper}>
+          {imageChange.kind === 'keep'
+            ? 'Foto cuadrada, JPG, PNG o WebP, máximo 2 MB. Sin foto se muestra el emoji.'
+            : 'El cambio de foto se guarda al pulsar el botón de guardar.'}
+        </Text>
+      </Field>
+
+      <Field label="Emoji">
         <TextInput
           value={emoji}
           onChangeText={edit('emoji', setEmoji)}
@@ -144,7 +240,7 @@ export function ProductFormScreen({
         />
         <FieldError message={errors.emoji} />
         <Text style={styles.helper}>
-          Se muestra como imagen del producto en el menú del cliente.
+          Se muestra cuando el producto no tiene foto o la foto no carga.
         </Text>
       </Field>
 
@@ -325,6 +421,18 @@ const styles = StyleSheet.create({
   },
   multiline: { minHeight: 72, textAlignVertical: 'top' },
   inputError: { borderColor: colors.danger, borderWidth: 1.5 },
+  photoRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  photoActions: { flex: 1, gap: spacing.sm },
+  photoButton: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    paddingVertical: spacing.sm,
+    alignItems: 'center',
+  },
+  photoButtonText: { color: colors.text, fontWeight: '700' },
+  photoRemove: { color: colors.danger, fontWeight: '700', textAlign: 'center' },
   stockNow: { fontSize: fontSize.md, fontWeight: '800', color: colors.text, marginBottom: spacing.sm },
   stockOut: { color: colors.danger },
   stockButtons: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },

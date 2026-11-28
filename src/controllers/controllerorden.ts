@@ -58,6 +58,15 @@ export const DEFAULT_ORDER_SETTINGS: OrderSettings = {
 // dar tiempo a que la tarea de Cron (cada 5 s) lo procese.
 const CRON_MARGIN_MS = 6000;
 
+// Dónde se guarda en el teléfono la última lista de pedidos de un cliente,
+// para mostrar su QR aunque no haya internet.
+const ordersCacheKey = (userId: string) => `panencel:pedidos:${userId}`;
+
+interface CachedOrders {
+  savedAt: string;
+  orders: Order[];
+}
+
 // Dónde se guarda en el teléfono la clave del checkout pendiente.
 const PENDING_CHECKOUT_STORAGE = 'panencel:pending-checkout';
 
@@ -85,10 +94,17 @@ export interface CartSnapshot {
   count: number;
 }
 
-export function useOrdersController(enabled: boolean = true) {
+/**
+ * `cacheUserId`: si se pasa (clientes), la lista se guarda en el teléfono
+ * para poder verla sin internet. El admin no la guarda.
+ */
+export function useOrdersController(enabled: boolean = true, cacheUserId: string | null = null) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  // Hora en que se guardó la lista que se está mostrando, si viene del
+  // teléfono porque no hubo internet (null = datos actuales del servidor).
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [settings, setSettings] = useState<OrderSettings>(DEFAULT_ORDER_SETTINGS);
 
   // Clave de idempotencia del checkout en curso, junto con la huella del
@@ -130,6 +146,13 @@ export function useOrdersController(enabled: boolean = true) {
     try {
       const latest = await listOrders();
       setOrders(latest);
+      setCachedAt(null);
+      if (cacheUserId) {
+        const saved: CachedOrders = { savedAt: new Date().toISOString(), orders: latest };
+        void AsyncStorage.setItem(ordersCacheKey(cacheUserId), JSON.stringify(saved)).catch(
+          () => undefined,
+        );
+      }
       return latest;
     } catch (cause) {
       setError(classifyError(cause).message);
@@ -137,7 +160,34 @@ export function useOrdersController(enabled: boolean = true) {
     } finally {
       setLoading(false);
     }
-  }, [enabled]);
+  }, [enabled, cacheUserId]);
+
+  // Al entrar, muestra de inmediato los pedidos guardados en el teléfono
+  // (sirve sin internet); en cuanto responde el servidor se reemplazan.
+  useEffect(() => {
+    if (!enabled || !cacheUserId) return;
+    let active = true;
+    AsyncStorage.getItem(ordersCacheKey(cacheUserId))
+      .then((raw) => {
+        if (!active || !raw) return;
+        const saved = JSON.parse(raw) as CachedOrders;
+        if (!Array.isArray(saved?.orders)) return;
+        setOrders((current) => {
+          if (current.length > 0) return current; // el servidor ya respondió
+          setCachedAt(saved.savedAt);
+          return saved.orders;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [enabled, cacheUserId]);
+
+  /** Borra del teléfono los pedidos guardados (al cerrar sesión). */
+  const forgetCachedOrders = useCallback(async () => {
+    if (cacheUserId) await AsyncStorage.removeItem(ordersCacheKey(cacheUserId)).catch(() => undefined);
+  }, [cacheUserId]);
 
   // Lee del servidor los tiempos del apartado (si falla, se usan los de respaldo).
   useEffect(() => {
@@ -389,6 +439,8 @@ export function useOrdersController(enabled: boolean = true) {
     extend,
     cancel,
     settings,
+    cachedAt,
+    forgetCachedOrders,
     resetPendingCheckout,
   };
 }

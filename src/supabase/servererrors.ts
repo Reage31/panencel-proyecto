@@ -93,6 +93,12 @@ const AUTH_TRANSLATIONS: [string, string][] = [
   ['for security purposes', 'Por seguridad, espera unos segundos antes de volver a intentarlo.'],
   ['signups not allowed', 'El registro de cuentas está desactivado por ahora.'],
   ['user not found', 'No encontramos una cuenta con esos datos.'],
+  // Supabase Storage (fotos de productos)
+  ['exceeded the maximum allowed size', 'La foto pesa demasiado (máximo 2 MB).'],
+  ['payload too large', 'La foto pesa demasiado (máximo 2 MB).'],
+  ['mime type', 'Ese tipo de imagen no se permite. Usa JPG, PNG o WebP.'],
+  ['bucket not found', 'No existe el espacio para fotos "productos" en Supabase. Ejecuta el SQL de imágenes.'],
+  ['row-level security', 'No tienes permiso para subir o borrar fotos.'],
 ];
 
 /**

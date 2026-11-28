@@ -210,6 +210,7 @@ export type Database = {
           description: string
           emoji: string
           id: string
+          image_path: string | null
           is_available: boolean
           name: string
           price: number
@@ -221,6 +222,7 @@ export type Database = {
           description?: string
           emoji?: string
           id?: string
+          image_path?: string | null
           is_available?: boolean
           name: string
           price: number
@@ -232,6 +234,7 @@ export type Database = {
           description?: string
           emoji?: string
           id?: string
+          image_path?: string | null
           is_available?: boolean
           name?: string
           price?: number
@@ -338,6 +341,10 @@ export type Database = {
         Returns: Json
       }
       admin_get_order_by_qr: { Args: { p_qr_payload: string }; Returns: Json }
+      admin_set_product_image: {
+        Args: { p_product_id: string; p_image_path: string | null }
+        Returns: Json
+      }
       admin_save_category: {
         Args: {
           p_category_id: string | null

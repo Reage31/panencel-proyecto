@@ -25,6 +25,14 @@
       "expo-status-bar",
       "expo-notifications",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Permite a PANENCEL elegir fotos de tu galería para los productos.",
+          "cameraPermission": "Permite a PANENCEL usar la cámara para tomar fotos de los productos.",
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-camera",
         {
           "cameraPermission": "Permite a PANENCEL usar la cámara para escanear códigos QR de pedidos.",

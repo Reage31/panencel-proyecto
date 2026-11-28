@@ -21,13 +21,54 @@ export interface CartLine {
   qty: number;
 }
 
+/** Un producto del carrito que se redujo porque ya no alcanzan las existencias. */
+export interface CartAdjustment {
+  productId: string;
+  name: string;
+  from: number;
+  to: number; // 0 = se quitó del carrito porque se agotó
+}
+
+/**
+ * Recorta el carrito a las existencias actuales. Devuelve el carrito nuevo
+ * y la lista de productos que cambiaron (para avisar al cliente).
+ */
+function clampCart(
+  cart: Record<string, number>,
+  products: Product[],
+): { next: Record<string, number>; changes: CartAdjustment[] } {
+  const next: Record<string, number> = {};
+  const changes: CartAdjustment[] = [];
+  for (const [id, qty] of Object.entries(cart)) {
+    const product = products.find((item) => item.id === id);
+    if (!product) {
+      next[id] = qty; // aún no carga ese producto: se deja igual
+      continue;
+    }
+    const limit = maxQtyFor(product);
+    if (qty > limit) {
+      changes.push({ productId: id, name: product.name, from: qty, to: limit });
+      if (limit > 0) next[id] = limit;
+    } else {
+      next[id] = qty;
+    }
+  }
+  return { next, changes };
+}
+
 interface CartContextValue {
   cart: Record<string, number>; // id de producto -> cantidad
   lines: CartLine[]; // solo productos con cantidad > 0
   total: number;
   count: number;
   setProducts: (products: Product[]) => void;
+  /** Productos que se redujeron por falta de existencias y aún no se avisan. */
+  adjustments: CartAdjustment[];
+  /** El cliente vio el aviso: se borra la lista. */
+  dismissAdjustments: () => void;
   add: (p: Product) => void;
+  /** Fija la cantidad exacta (0 quita el producto). No pasa de las existencias. */
+  setQty: (p: Product, qty: number) => void;
   remove: (p: Product) => void;
   removeLine: (p: Product) => void;
   clear: () => void;
@@ -37,8 +78,48 @@ const CartContext = createContext<CartContextValue | undefined>(undefined);
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [cart, setCart] = useState<Record<string, number>>({});
-  const [products, setProducts] = useState<Product[]>([]);
+  const [products, setProductsState] = useState<Product[]>([]);
+  const [adjustments, setAdjustments] = useState<Record<string, CartAdjustment>>({});
   const loadedRef = useRef(false);
+  // Copias para leer el valor más reciente dentro de callbacks.
+  const cartRef = useRef<Record<string, number>>({});
+  const productsRef = useRef<Product[]>([]);
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
+  /**
+   * Recorta el carrito si ya no alcanzan las existencias y GUARDA la
+   * cantidad recortada (no vuelve sola a la original si luego llegan más
+   * piezas). Anota los cambios para mostrar el aviso al cliente.
+   */
+  const applyStockLimits = useCallback((current: Record<string, number>, list: Product[]) => {
+    const { next, changes } = clampCart(current, list);
+    if (changes.length === 0) return;
+    cartRef.current = next;
+    setCart(next);
+    setAdjustments((prev) => {
+      const merged = { ...prev };
+      for (const change of changes) {
+        // Si ya había un aviso de ese producto, se conserva la cantidad original.
+        const before = merged[change.productId];
+        merged[change.productId] = before ? { ...change, from: before.from } : change;
+      }
+      return merged;
+    });
+  }, []);
+
+  // Recibe la lista de productos (y sus existencias) cada vez que cambia.
+  const setProducts = useCallback(
+    (list: Product[]) => {
+      productsRef.current = list;
+      setProductsState(list);
+      applyStockLimits(cartRef.current, list);
+    },
+    [applyStockLimits],
+  );
+
+  const dismissAdjustments = useCallback(() => setAdjustments({}), []);
 
   // Al abrir la app recupera el carrito guardado, para no perderlo si la
   // app se cerró (por ejemplo, durante un corte de internet).
@@ -54,13 +135,17 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           }
         }
         // Si el usuario ya agregó algo antes de que terminara de cargar, se respeta.
-        setCart((current) => (Object.keys(current).length > 0 ? current : clean));
+        if (Object.keys(cartRef.current).length > 0) return;
+        cartRef.current = clean;
+        setCart(clean);
+        // El carrito guardado puede tener más piezas de las que hay ahora.
+        applyStockLimits(clean, productsRef.current);
       })
       .catch(() => undefined)
       .finally(() => {
         loadedRef.current = true;
       });
-  }, []);
+  }, [applyStockLimits]);
 
   // Guarda el carrito cada vez que cambia (solo después de haberlo cargado).
   useEffect(() => {
@@ -77,6 +162,17 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       }),
     [],
   );
+
+  // Pone la cantidad que escribió el cliente, recortada a lo disponible.
+  const setQty = useCallback((p: Product, qty: number) => {
+    setCart((prev) => {
+      const next = { ...prev };
+      const value = Math.max(0, Math.min(Math.floor(qty), maxQtyFor(p)));
+      if (value === 0) delete next[p.id];
+      else next[p.id] = value;
+      return next;
+    });
+  }, []);
 
   const remove = useCallback((p: Product) => {
     setCart((prev) => {
@@ -97,7 +193,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const clear = useCallback(() => setCart({}), []);
+  const clear = useCallback(() => {
+    setCart({});
+    setAdjustments({});
+  }, []);
 
   const value = useMemo<CartContextValue>(() => {
     const lines: CartLine[] = [];
@@ -115,8 +214,21 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         count += qty;
       }
     }
-    return { cart: visibleCart, lines, total, count, setProducts, add, remove, removeLine, clear };
-  }, [cart, products, setProducts, add, remove, removeLine, clear]);
+    return {
+      cart: visibleCart,
+      lines,
+      total,
+      count,
+      setProducts,
+      adjustments: Object.values(adjustments),
+      dismissAdjustments,
+      add,
+      setQty,
+      remove,
+      removeLine,
+      clear,
+    };
+  }, [cart, products, adjustments, setProducts, dismissAdjustments, add, setQty, remove, removeLine, clear]);
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }

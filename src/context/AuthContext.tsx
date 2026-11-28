@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Session } from '@supabase/supabase-js';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GUEST_USER } from '../fixtures/mockData';
 import { AuthResult } from '../models/resultado-autenticacion';
 import { Role, User } from '../models/user';
@@ -31,6 +32,21 @@ const MISSING_CONFIG =
   'Falta configurar Supabase. Revisa EXPO_PUBLIC_SUPABASE_URL y EXPO_PUBLIC_SUPABASE_ANON_KEY en panencel/.env.local.';
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+// Dónde se guarda en el teléfono el último perfil cargado, para poder abrir
+// la app sin internet (por ejemplo, para mostrar el QR en la panadería).
+const profileKey = (userId: string) => `panencel:perfil:${userId}`;
+
+/** Lee el perfil guardado de ese usuario, o null si no hay. */
+async function readCachedProfile(userId: string): Promise<User | null> {
+  try {
+    const raw = await AsyncStorage.getItem(profileKey(userId));
+    const saved = raw ? (JSON.parse(raw) as User) : null;
+    return saved && saved.id === userId ? saved : null;
+  } catch {
+    return null;
+  }
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
@@ -141,13 +157,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!active) return;
 
         const role: Role = data.role === 'admin' ? 'admin' : 'cliente';
-        setUser({
+        const loaded: User = {
           id: data.id,
           name: data.full_name,
           email: sessionEmail,
           role,
           username: data.username,
-        });
+        };
+        setUser(loaded);
+        // Se guarda para poder abrir la app la próxima vez aunque no haya red.
+        void AsyncStorage.setItem(profileKey(loaded.id), JSON.stringify(loaded)).catch(() => undefined);
         setOffline(false);
         setAuthError('');
         setLoading(false);
@@ -160,8 +179,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             ? 'No hay conexión a internet. Tu sesión sigue guardada; reintenta cuando vuelva la señal.'
             : `No se pudo cargar tu perfil. ${classifyError(cause).message}`,
         );
-        // Si es por red se conserva el usuario que ya estaba cargado.
-        if (!network) setUser(null);
+        if (!network) {
+          setUser(null);
+          setLoading(false);
+          return;
+        }
+        // Sin red: si hay un perfil guardado de esta sesión, se entra con él
+        // (la app funciona con los datos guardados, como el QR del pedido).
+        const cached = userRef.current ?? (await readCachedProfile(sessionUserId));
+        if (!active) return;
+        if (cached) setUser(cached);
         setLoading(false);
       }
     })();
@@ -247,6 +274,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // solo en este teléfono para que el usuario no quede atrapado.
           await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
         }
+        if (user) void AsyncStorage.removeItem(profileKey(user.id)).catch(() => undefined);
         setUser(null);
         setOffline(false);
         setAuthError('');

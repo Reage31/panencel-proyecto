@@ -54,7 +54,7 @@ export function OrderSuccessScreen({ order, onNewOrder }: Props) {
         </Text>
       </View>
 
-      <AppButton variant="dark" title="Hacer un nuevo pedido" onPress={onNewOrder} />
+      <AppButton variant="dark" title="Volver al inicio" onPress={onNewOrder} />
     </ScrollView>
   );
 }
