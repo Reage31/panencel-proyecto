@@ -189,13 +189,14 @@ export function OrdersScreen({
     if (hasScanned) return;
     setHasScanned(true);
 
-    if (!data.startsWith(QR_PREFIX)) {
-      setScanMessage('Este código QR no pertenece a un pedido de PANENCEL.');
+    const code = normalizeOrderCode(data);
+    if (!/^PN-[A-Z0-9]{10}$/.test(code)) {
+      setScanMessage('Este código QR no contiene un código válido de pedido PANENCEL.');
       return;
     }
     // Vuelve a la lista y abre la vista previa del pedido escaneado.
     setMode('list');
-    void openByCode(data);
+    void openByCode(code);
   };
 
   const backToList = () => {
